@@ -274,7 +274,7 @@ CLAUDE_PINNED_ROLES = ("reviewer", "planner", "supervisor", "utility", "intake")
 #: (`nh task add --backend`) and the API (`CreateTaskRequest.backend`) validate
 #: against THIS tuple, so a backend added below is offered everywhere at once
 #: and a typo is refused at intake instead of at the first attempt.
-SUPPORTED_BACKENDS: tuple[str, ...] = ("claude", "codex", "local")
+SUPPORTED_BACKENDS: tuple[str, ...] = ("claude", "codex", "local", "opencode_go")
 
 
 def explicit_role_backend(config: dict[str, Any] | None, role: str) -> dict[str, str] | None:
@@ -423,6 +423,174 @@ def _local_child_env(llm_cfg: dict[str, Any]) -> dict[str, str]:
     }
 
 
+#: The OpenCode Go endpoint that speaks the Anthropic Messages API. FIXED, not
+#: configurable: the backend exists to talk to exactly this vendor, and a
+#: config-settable URL would be a way to point the coder (and the operator's
+#: OpenCode key) at any host. Every model in the Go catalog is served here; the
+#: vendor translates for the models that are not natively Anthropic-shaped.
+OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go/anthropic"
+
+#: The header OpenCode Go routes and caches by. A request without it is refused
+#: (``MissingSessionID``), so every subprocess this backend launches carries one.
+OPENCODE_GO_SESSION_HEADER = "x-opencode-session"
+
+#: Default ``MAX_THINKING_TOKENS`` for an OpenCode Go session (overridable via
+#: ``llm.opencode_go_thinking_tokens``; ``0`` turns thinking off). Set
+#: explicitly because, left alone, the CLI decides per model id, and for a
+#: non-Claude id it sends ``{"type": "adaptive"}`` — a shape the Go models'
+#: Anthropic-compatible APIs are not guaranteed to accept. A positive value
+#: makes the CLI send an explicit ``{"type": "enabled", "budget_tokens": N}``.
+DEFAULT_OPENCODE_GO_THINKING_TOKENS = 8000
+
+#: Same harness as the Claude backend (the Agent SDK's CLI, pointed at the
+#: OpenCode Go endpoint), so every structural capability carries over, exactly
+#: as for ``local``. ``thinking_budget`` is False because the budget is set
+#: once per session through ``MAX_THINKING_TOKENS`` (see above), not through
+#: the orchestrator's per-call Anthropic-specific wiring.
+#: ``cache_creation_accounting`` is False because the vendor does not bill
+#: cache writes as a separate class the way Anthropic does.
+OPENCODE_GO_CAPABILITIES = BackendCapabilities(
+    name="opencode_go",
+    blocks_tool_calls=True,
+    post_tool_hooks=True,
+    session_resume=True,
+    subagents=True,
+    skills=True,
+    thinking_budget=False,
+    incremental_usage=True,
+    cache_creation_accounting=False,
+    native_max_turns=True,
+)
+
+
+def assert_opencode_go_mode(env_path: Path | None = None) -> Any:
+    """Enforce the OpenCode Go coding backend's credential rule.
+
+    Called when ``worker.backend`` (or a task's ``--backend``, or
+    ``llm.role_backends.reviewer``) is ``"opencode_go"``, IN ADDITION to
+    :func:`no_human.config.assert_subscription_mode` — planner, supervisor and utility stay on
+    Claude.
+
+    There is no URL to validate: the endpoint is the fixed
+    :data:`OPENCODE_GO_BASE_URL`. What must exist is the operator's
+    OpenCode key, as ``OPENCODE_API_KEY`` in ``~/.no_human/.env`` (or the
+    process env) — never in config.yaml (``_reject_api_key_in_config``). This
+    checks only that it is present; it is never echoed.
+
+    Re-runs the metered-auth scrub with ``keep=()``, exactly like
+    :func:`no_human.config.assert_local_backend_mode`. Raises ``AuthError``.
+    """
+    from ..config import (
+        OPENCODE_API_KEY_VAR, AuthError, read_env_var_value, scrub_metered_auth,
+    )
+
+    if not read_env_var_value(OPENCODE_API_KEY_VAR, env_path):
+        raise AuthError(
+            "the backend is 'opencode_go' but no OpenCode key was found. "
+            "Create one in the OpenCode Console (Account → Personal API keys, "
+            "in the workspace that holds your Go subscription) and add it to "
+            f"~/.no_human/.env as {OPENCODE_API_KEY_VAR}=<key>. The key never "
+            "goes in config.yaml."
+        )
+    return scrub_metered_auth(keep=())
+
+
+
+def opencode_go_thinking_tokens(llm_cfg: dict[str, Any] | None) -> int:
+    """``llm.opencode_go_thinking_tokens`` as a non-negative int, failing
+    CLOSED to :data:`DEFAULT_OPENCODE_GO_THINKING_TOKENS` on a bad value."""
+    raw = (llm_cfg or {}).get("opencode_go_thinking_tokens")
+    if raw is None:
+        return DEFAULT_OPENCODE_GO_THINKING_TOKENS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        log.warning(
+            "llm.opencode_go_thinking_tokens=%r is not an integer; using the "
+            "default %d", raw, DEFAULT_OPENCODE_GO_THINKING_TOKENS,
+        )
+        return DEFAULT_OPENCODE_GO_THINKING_TOKENS
+    if value < 0:
+        log.warning(
+            "llm.opencode_go_thinking_tokens=%d is negative; using the default %d",
+            value, DEFAULT_OPENCODE_GO_THINKING_TOKENS,
+        )
+        return DEFAULT_OPENCODE_GO_THINKING_TOKENS
+    return value
+
+
+def _opencode_go_child_env(llm_cfg: dict[str, Any], model_id: str) -> dict[str, str]:
+    """The per-subprocess env for the OpenCode Go backend (session header
+    excluded — that one is per RUN, see :func:`_opencode_go_session_env`).
+
+    * ``ANTHROPIC_BASE_URL`` — :data:`OPENCODE_GO_BASE_URL`, never config.
+    * ``ANTHROPIC_API_KEY`` — ``OPENCODE_API_KEY`` from ``~/.no_human/.env``
+      (read without exporting it, like ``LOCAL_LLM_API_KEY``). The caller has
+      already asserted it exists (:func:`assert_opencode_go_mode`).
+    * ``CLAUDE_CODE_OAUTH_TOKEN`` / ``ANTHROPIC_AUTH_TOKEN`` — blanked, so the
+      operator's Claude subscription token can never reach a third-party host
+      and no bearer token outranks the key.
+    * ``ANTHROPIC_MODEL`` and the CLI's per-tier defaults
+      (``ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL``,
+      ``ANTHROPIC_SMALL_FAST_MODEL``, ``CLAUDE_CODE_SUBAGENT_MODEL``) — all set
+      to the chosen Go model, so a background or subagent call never asks the
+      Go endpoint for a Claude model id it does not serve.
+    * ``CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`` — no telemetry/update calls
+      routed at the vendor.
+    * ``MAX_THINKING_TOKENS`` — see :data:`DEFAULT_OPENCODE_GO_THINKING_TOKENS`.
+    """
+    from ..config import OPENCODE_API_KEY_VAR, read_env_var_value
+
+    return {
+        "ANTHROPIC_BASE_URL": OPENCODE_GO_BASE_URL,
+        "ANTHROPIC_API_KEY": read_env_var_value(OPENCODE_API_KEY_VAR) or "",
+        "ANTHROPIC_AUTH_TOKEN": "",
+        "CLAUDE_CODE_OAUTH_TOKEN": "",
+        "ANTHROPIC_MODEL": model_id,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": model_id,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": model_id,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model_id,
+        "ANTHROPIC_SMALL_FAST_MODEL": model_id,
+        "CLAUDE_CODE_SUBAGENT_MODEL": model_id,
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "MAX_THINKING_TOKENS": str(opencode_go_thinking_tokens(llm_cfg)),
+    }
+
+
+def opencode_go_session_id(role: str, cwd: Path | str) -> str:
+    """A stable OpenCode Go session id for one role working in one directory.
+
+    The worktree path is unique per task (and per reviewer checkout), so every
+    turn and every resumed attempt of the same task lands on the same session —
+    which is what the vendor caches by — while two tasks, or the coder and the
+    reviewer of one task, never share one. Hashed so no local path is sent to
+    the vendor.
+    """
+    import hashlib
+
+    digest = hashlib.sha256(str(Path(cwd).resolve()).encode("utf-8")).hexdigest()[:24]
+    return f"nh-{role}-{digest}"
+
+
+def _opencode_go_session_env(role: str) -> Callable[[Path], dict[str, str]]:
+    """The per-RUN env hook for :class:`~.claude_backend.ClaudeBackend`: the
+    worker pool reuses one backend instance across tasks, so the session
+    header cannot be fixed at construction — it is derived from each run's
+    ``cwd`` instead."""
+
+    def _env(cwd: Path) -> dict[str, str]:
+        session = opencode_go_session_id(role, cwd)
+        return {"ANTHROPIC_CUSTOM_HEADERS": f"{OPENCODE_GO_SESSION_HEADER}: {session}"}
+
+    return _env
+
+
+#: Backends that route the Claude CLI to a non-Anthropic server with the
+#: subscription token blanked — a zero-token death there is infrastructure,
+#: never a Claude quota to wait out.
+_NO_SUBSCRIPTION_BACKENDS = ("local", "opencode_go")
+
+
 def local_run_without_subscription(
     config: dict[str, Any] | None, *, role: str = "coder",
     backend_name: str | None = None,
@@ -456,11 +624,15 @@ def local_run_without_subscription(
     forever for a reset that means nothing.
     """
     name = backend_name if backend_name is not None else resolve_backend_name(config, role=role)
-    if name != "local":
+    if name not in _NO_SUBSCRIPTION_BACKENDS:
         return False
     llm_cfg = (config or {}).get("llm") or {}
     try:
-        token = _local_child_env(llm_cfg).get("CLAUDE_CODE_OAUTH_TOKEN") or ""
+        child_env = (
+            _local_child_env(llm_cfg) if name == "local"
+            else _opencode_go_child_env(llm_cfg, str(llm_cfg.get("opencode_go_model") or ""))
+        )
+        token = child_env.get("CLAUDE_CODE_OAUTH_TOKEN") or ""
     except Exception:
         # Fail BACK to today's behaviour (quota path), not forward into the
         # new one: an exception here must never fail OPEN into treating an
@@ -523,7 +695,11 @@ def _codex_network_access(cfg: dict) -> bool:
 #: rather than teaching either branch a second way to receive a model id.
 #: ``"claude"`` needs no entry — that branch reads the ``model`` parameter
 #: directly.
-_MODEL_KEY_BY_BACKEND = {"codex": "codex_model", "local": "local_model"}
+_MODEL_KEY_BY_BACKEND = {
+    "codex": "codex_model",
+    "local": "local_model",
+    "opencode_go": "opencode_go_model",
+}
 
 
 def _with_llm_override(config: dict[str, Any] | None, key: str, value: str) -> dict[str, Any]:
@@ -701,6 +877,50 @@ def make_backend(
             capabilities=LOCAL_CAPABILITIES,
         )
 
+    if name == "opencode_go":
+        from .claude_backend import ClaudeBackend
+
+        cfg_llm = (config or {}).get("llm") or {}
+        # Refuses a missing OPENCODE_API_KEY (and re-scrubs the metered-auth
+        # vars) before any subprocess exists. Raises AuthError.
+        assert_opencode_go_mode()
+
+        model_id = str(cfg_llm.get("opencode_go_model") or "").strip()
+        if not model_id:
+            role_desc = (
+                "the coder backend is 'opencode_go' (worker.backend, or this "
+                "task's --backend)" if role == "coder" else
+                f"the {role} backend is 'opencode_go' (llm.role_backends.{role})"
+            )
+            raise BackendUnavailable(
+                f"{role_desc} but llm.opencode_go_model is not set. "
+                "Set it in config.yaml:\n"
+                "  llm:\n"
+                "    opencode_go_model: <an id from your OpenCode Go plan, "
+                "e.g. deepseek-v4.1-flash>"
+            )
+
+        compact_window_tokens = None
+        if role == "coder" and not readonly:
+            compact_window_tokens = _resolve_coder_compact_window_tokens(
+                (config or {}).get("bounds"))
+
+        return ClaudeBackend(
+            model=model_id,
+            forbidden_paths=forbidden_paths,
+            never_push_to=never_push_to,
+            permission_mode=permission_mode,
+            readonly=readonly,
+            supervisor_hook=supervisor_hook,
+            lint_hook=lint_hook,
+            tool_result_caps=tool_result_caps,
+            compact_window_tokens=compact_window_tokens,
+            extra_env=_opencode_go_child_env(cfg_llm, model_id),
+            run_env=_opencode_go_session_env(role),
+            cli_path=cfg_llm.get("opencode_go_cli_path"),
+            capabilities=OPENCODE_GO_CAPABILITIES,
+        )
+
     raise BackendUnavailable(
         f"unknown coding backend {name!r}. Supported: "
         f"{', '.join(repr(n) for n in SUPPORTED_BACKENDS)} ('claude' is the "
@@ -791,6 +1011,13 @@ __all__ = [
     "SUPPORTED_BACKENDS",
     "LOCAL_CAPABILITIES",
     "LOCAL_BACKEND_FALLBACK_API_KEY",
+    "OPENCODE_GO_BASE_URL",
+    "OPENCODE_GO_CAPABILITIES",
+    "OPENCODE_GO_SESSION_HEADER",
+    "DEFAULT_OPENCODE_GO_THINKING_TOKENS",
+    "assert_opencode_go_mode",
+    "opencode_go_session_id",
+    "opencode_go_thinking_tokens",
     "local_run_without_subscription",
     "make_backend",
     "resolve_backend_name",

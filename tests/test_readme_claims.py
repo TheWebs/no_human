@@ -2035,7 +2035,7 @@ CITATION_TABLE = (
      "agent/claude_backend.py", 'permission_mode: str = "bypassPermissions"'),
     ("security.md", "agent/claude_backend.py:PRE_APPROVED_TOOLS",
      "agent/claude_backend.py", 'PRE_APPROVED_TOOLS = ("Bash",)'),
-    ("security.md", ":ClaudeBackend.__init__:575", "agent/claude_backend.py",
+    ("security.md", ":ClaudeBackend.__init__:576", "agent/claude_backend.py",
      "PreToolUse guard"),
     ("security.md", "vcs/pr_watcher.py:default_pr_state", "vcs/pr_watcher.py",
      '"gh", "pr", "view"'),

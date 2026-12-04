@@ -32,6 +32,7 @@ export function backendPanelView(payload) {
     current: payload.current,
     default: payload.default,
     localFields: localFields(payload),
+    backendFields: backendFields(payload),
     options: options.map((o) => ({
       id: o.id,
       label: titleCase(String(o.id || "")),
@@ -77,6 +78,40 @@ export function localFields(payload) {
   };
 }
 
+// Every backend whose config fields the row can set inline (the local
+// backend's model + URL, OpenCode Go's model, …), from the payload's
+// `backend_fields` list. An older server that only sends `local_fields` yields
+// a one-entry list, so this degrades to exactly the previous behaviour.
+//
+// Shape (server-owned, backend_settings.backend_payload):
+//   [{backend, hint?, fields: [{key, value, label, placeholder}]}]
+export function backendFields(payload) {
+  const list = payload && payload.backend_fields;
+  if (Array.isArray(list)) {
+    return list
+      .filter((e) => e && typeof e.backend === "string" && Array.isArray(e.fields))
+      .map((e) => ({
+        backend: e.backend,
+        hint: typeof e.hint === "string" ? e.hint : "",
+        fields: e.fields.map((f) => ({
+          key: f.key,
+          value: f.value || "",
+          label: f.label || f.key,
+          placeholder: f.placeholder || "",
+        })),
+      }));
+  }
+  const lf = localFields(payload);
+  return lf ? [{ ...lf, hint: "" }] : [];
+}
+
+// The configurable-fields entry for the backend the dropdown points at, or
+// null when that backend has no fields of its own.
+export function fieldsFor(payload, pending) {
+  const selected = selectedBackend(payload, pending);
+  return backendFields(payload).find((e) => e.backend === selected) || null;
+}
+
 // Which backend the dropdown currently points at (the pending edit if any,
 // else the payload's current). One definition, reused by the show/submit/gate
 // helpers so they can never disagree on what "selected" means.
@@ -84,11 +119,10 @@ function selectedBackend(payload, pending) {
   return pending === null || pending === undefined ? (payload && payload.current) : pending;
 }
 
-// Whether the row should show the local config fields: the selected backend is
-// the one `localFields` names.
+// Whether the row should show config fields: the selected backend is one of
+// the backends `backendFields` names (historically only the local one).
 export function showLocalFields(payload, pending) {
-  const lf = localFields(payload);
-  return !!lf && selectedBackend(payload, pending) === lf.backend;
+  return !!fieldsFor(payload, pending);
 }
 
 // The full PUT body for a Save: the backend change (via `pendingBody`) PLUS any
@@ -101,8 +135,8 @@ export function submitBody(payload, pending, values) {
   const body = {};
   const backendPart = pendingBody(payload, pending);
   if (backendPart) Object.assign(body, backendPart);
-  const lf = localFields(payload);
-  if (lf && selectedBackend(payload, pending) === lf.backend) {
+  const lf = fieldsFor(payload, pending);
+  if (lf) {
     for (const f of lf.fields) {
       const v = String((values && values[f.key]) ?? f.value).trim();
       if (v !== f.value) body[f.key] = v;
@@ -119,8 +153,8 @@ export function submitBody(payload, pending, values) {
 // unchanged.
 export function canSubmit(payload, pending, values) {
   if (!submitBody(payload, pending, values)) return false;
-  const lf = localFields(payload);
-  if (lf && selectedBackend(payload, pending) === lf.backend) {
+  const lf = fieldsFor(payload, pending);
+  if (lf) {
     return lf.fields.every(
       (f) => String((values && values[f.key]) ?? f.value).trim() !== "",
     );

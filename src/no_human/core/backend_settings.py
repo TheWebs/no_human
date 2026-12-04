@@ -59,6 +59,13 @@ CONFIG_AUDIT_TASK_ID = "__config__"
 #: id, matching how the option list already flows from ``SUPPORTED_BACKENDS``.
 _LOCAL_BACKEND = "local"
 
+#: The OpenCode Go backend's one non-secret field (``llm.opencode_go_model``).
+#: Its key is never a Settings field: it lives in ``~/.no_human/.env``.
+_OPENCODE_GO_BACKEND = "opencode_go"
+
+#: Every config key a coder-backend PUT may carry besides ``backend``.
+_BACKEND_FIELD_KEYS = ("local_model", "local_base_url", "opencode_go_model")
+
 
 def describe_backend(name: str, config_data: dict[str, Any] | None) -> dict[str, Any]:
     """Whether *config_data* (this install's config) can run *name* as the
@@ -105,6 +112,40 @@ def backend_payload(running_cfg_data: dict[str, Any], config_path: Path) -> dict
     # saved and what the NEXT run will use — not the running process's stale
     # copy (which `current`/`restart_required` above already speak for).
     llm = (on_disk_data.get("llm") or {})
+    local_fields = {
+        "backend": _LOCAL_BACKEND,
+        "fields": [
+            {
+                "key": "local_model",
+                "value": str(llm.get("local_model") or ""),
+                "label": "Local model",
+                "placeholder": "the model id the local server exposes",
+            },
+            {
+                "key": "local_base_url",
+                "value": str(llm.get("local_base_url") or ""),
+                "label": "Local base URL",
+                "placeholder": "http://localhost:8000",
+            },
+        ],
+    }
+    opencode_go_fields = {
+        "backend": _OPENCODE_GO_BACKEND,
+        "hint": (
+            "The coder runs on your OpenCode Go plan through its Anthropic "
+            "endpoint. Your OpenCode key is not set here: add it to "
+            "~/.no_human/.env as OPENCODE_API_KEY. Enter a model id from your "
+            "plan below (e.g. deepseek-v4.1-flash, glm-5.3)."
+        ),
+        "fields": [
+            {
+                "key": "opencode_go_model",
+                "value": str(llm.get("opencode_go_model") or ""),
+                "label": "OpenCode Go model",
+                "placeholder": "deepseek-v4.1-flash",
+            },
+        ],
+    }
     return {
         "current": running_current,
         "default": "claude",
@@ -119,23 +160,11 @@ def backend_payload(running_cfg_data: dict[str, Any], config_path: Path) -> dict
         # no backend id or config key of its own. Both values are safe to echo
         # (a model id + a loopback URL; no credential ever reaches config —
         # `config._reject_api_key_in_config`).
-        "local_fields": {
-            "backend": _LOCAL_BACKEND,
-            "fields": [
-                {
-                    "key": "local_model",
-                    "value": str(llm.get("local_model") or ""),
-                    "label": "Local model",
-                    "placeholder": "the model id the local server exposes",
-                },
-                {
-                    "key": "local_base_url",
-                    "value": str(llm.get("local_base_url") or ""),
-                    "label": "Local base URL",
-                    "placeholder": "http://localhost:8000",
-                },
-            ],
-        },
+        "local_fields": local_fields,
+        # Every backend with configurable fields, so the Settings row can show
+        # the right ones for whichever backend is selected. `local_fields` is
+        # kept for older boards that only know that one.
+        "backend_fields": [local_fields, opencode_go_fields],
     }
 
 
@@ -165,7 +194,7 @@ def apply_backend_change(
     #    the backend switch); a bad URL is refused here with nothing on disk.
     on_disk_cfg = _config.load_config(config_path).data
     local_updates: dict[str, str] = {}
-    for key in ("local_model", "local_base_url"):
+    for key in _BACKEND_FIELD_KEYS:
         if key in body:
             raw = body[key]
             if not isinstance(raw, str):

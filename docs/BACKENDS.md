@@ -1,14 +1,14 @@
 # Coding backends
 
-no_human's implementer ("coder") runs on a **coding backend**. There are three.
+no_human's implementer ("coder") runs on a **coding backend**. There are four.
 The default is unchanged and always will be the default unless you change it.
 
-| | `claude` (default) | `codex` | `local` |
-|---|---|---|---|
-| Harness | Claude Agent SDK → `claude` CLI | `codex exec --json` → `codex` CLI | Claude Agent SDK → `claude` CLI, pointed at your own server |
-| Credential | `CLAUDE_CODE_OAUTH_TOKEN` (subscription) or `ANTHROPIC_API_KEY` (BYO) | `OPENAI_API_KEY` (`llm.codex_auth_mode: api_key`, default) **or** a `codex login` ChatGPT session (`llm.codex_auth_mode: subscription`) | `ANTHROPIC_API_KEY`, per-subprocess only (see below) |
-| Model | `llm.primary_model` | `llm.codex_model` (per-mode default — see below) | `llm.local_model` |
-| Install | `npm install -g @anthropic-ai/claude-code` | `npm install -g @openai/codex` | none — reuses the Claude CLI |
+| | `claude` (default) | `codex` | `local` | `opencode_go` |
+|---|---|---|---|---|
+| Harness | Claude Agent SDK → `claude` CLI | `codex exec --json` → `codex` CLI | Claude Agent SDK → `claude` CLI, pointed at your own server | Claude Agent SDK → `claude` CLI, pointed at OpenCode Go |
+| Credential | `CLAUDE_CODE_OAUTH_TOKEN` (subscription) or `ANTHROPIC_API_KEY` (BYO) | `OPENAI_API_KEY` (`llm.codex_auth_mode: api_key`, default) **or** a `codex login` ChatGPT session (`llm.codex_auth_mode: subscription`) | `ANTHROPIC_API_KEY`, per-subprocess only (see below) | `OPENCODE_API_KEY` in `~/.no_human/.env` |
+| Model | `llm.primary_model` | `llm.codex_model` (per-mode default — see below) | `llm.local_model` | `llm.opencode_go_model` |
+| Install | `npm install -g @anthropic-ai/claude-code` | `npm install -g @openai/codex` | none — reuses the Claude CLI | none — reuses the Claude CLI |
 
 Everything except the coder — planner, supervisor, utility, intake — stays on
 Claude regardless of this setting; those model tiers are fixed by the
@@ -333,7 +333,75 @@ death to a `TRANSIENT_INFRA` park instead, with a 30-minute auto-retry wake and
 the local server's own error text (its stderr/500 body) carried in the
 blocker's evidence. `backend=claude` quota routing is unchanged.
 
-## Adding a fourth backend
+## `opencode_go` — an OpenCode Go plan
+
+`opencode_go` runs the coder (and, if you choose it in Settings, the reviewer)
+on the models of an [OpenCode Go](https://opencode.ai) subscription, through
+its Anthropic-compatible endpoint. Like `local`, it is the same `claude` CLI
+harness with a different environment — no proxy, no gateway container.
+
+```yaml
+# ~/.no_human/config.yaml
+worker:
+  backend: opencode_go
+llm:
+  opencode_go_model: deepseek-v4.1-flash   # REQUIRED — an id from your Go plan
+  opencode_go_thinking_tokens: 8000        # 0 turns extended thinking off
+  opencode_go_cli_path: null               # null ⇒ the SDK-bundled CLI
+```
+
+```bash
+# ~/.no_human/.env  (chmod 600, gitignored)
+OPENCODE_API_KEY=oc_sk_...
+```
+
+Create the key in the OpenCode Console (Account → Personal API keys) **in the
+workspace that holds the Go subscription** — a key from another workspace bills
+pay-as-you-go balance instead. `Restricted` with `Models: Request` is enough.
+List the model ids your plan offers with
+`curl -s https://opencode.ai/zen/go/v1/models -H "Authorization: Bearer $OPENCODE_API_KEY"`.
+
+**What the child process gets** (injected into that subprocess only, like
+`local`):
+
+| Variable | Value |
+|---|---|
+| `ANTHROPIC_BASE_URL` | `https://opencode.ai/inference/go/anthropic` — a constant, **not** configurable |
+| `ANTHROPIC_API_KEY` | `OPENCODE_API_KEY` from `~/.no_human/.env` |
+| `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` | explicitly `""` — your Claude token never reaches the vendor |
+| `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` | the Go model — no background or subagent call asks Go for a Claude id |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1` |
+| `MAX_THINKING_TOKENS` | `llm.opencode_go_thinking_tokens` (default 8000) |
+| `ANTHROPIC_CUSTOM_HEADERS` | `x-opencode-session: nh-<role>-<hash of the worktree path>`, **per run** |
+
+The session header is required — Go refuses a request without it
+(`MissingSessionID`) — and it is what the vendor caches by. It is derived per
+run from the session's working directory, so every turn and every resumed
+attempt of one task share a session, two tasks never do (the worker pool reuses
+one backend instance across tasks), and the coder and reviewer of one task get
+separate sessions. The path is hashed; it is never sent.
+
+**Thinking.** Left alone, the CLI sends `{"type": "adaptive"}` for a model id it
+does not know, which the Go models' Anthropic APIs are not guaranteed to accept.
+`MAX_THINKING_TOKENS` makes it send an explicit `{"type": "enabled",
+"budget_tokens": N}` instead. If a model rejects thinking, set
+`opencode_go_thinking_tokens: 0`.
+
+**Reviewer.** `llm.role_backends.reviewer: {backend: opencode_go, model: <id>}`
+(Settings → Models → Reviewer backend) runs the review on Go with its own
+model; pick one from a different family than the coder's. The reviewer must
+produce a structured verdict; a model that returns prose instead fails the
+round as "unparseable", so test a reviewer model on a small task first.
+
+**Honest limits.** The same as `local` — answer quality is the Go model's;
+`cache_creation_accounting` is off; cost figures price at the unknown-model
+fallback (`core/pricing.py` has no Go prices), so the board's dollar estimate
+is not what you pay — your Go usage is in the OpenCode Console. A zero-token
+death parks as `TRANSIENT_INFRA`, never as a Claude quota wall
+(`local_run_without_subscription` covers both backends). Planner, supervisor,
+utility and intake stay on Claude.
+
+## Adding a fifth backend
 
 `agent/backend.py` is the seam: implement `CodingBackend`, declare a
 `BackendCapabilities`, add a branch to `make_backend`. The orchestrator is typed

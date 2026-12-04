@@ -89,7 +89,7 @@ look like, not what an operator chooses to put in it.
 | `outcome` | `failed`, `escalated`, `parked`, `needs_answer` |
 | `attempts_bucket` | `0`, `1`, `2-5`, `6+` — bucketed, never the precise count |
 | `task_kind` | `feature`, `bugfix`, `ci_fix`, `traceability`, `test_gap`, `unknown`, `other` |
-| `backend` | `claude`, `codex`, `local`, `other` |
+| `backend` | `claude`, `codex`, `local`, `opencode_go`, `other` |
 
 A key may be absent; a key that is present must carry a value from its own
 list. Any other key is a `ValueError`.

@@ -123,7 +123,7 @@ ATTEMPT_BUCKETS = frozenset({"0", "1", "2-5", "6+"})
 #: Coding backends (`worker.backend`, `agent.backend.SUPPORTED_BACKENDS`),
 #: normalized. Anything unrecognized becomes "other" so the value space stays
 #: closed even if a future backend name reaches here before this set does.
-BACKENDS = frozenset({"claude", "codex", "local", "other"})
+BACKENDS = frozenset({"claude", "codex", "local", "opencode_go", "other"})
 
 #: Blocker category -> (capability class, reason code). The whole editorial
 #: judgement of this channel lives in this table: what counts as a capability

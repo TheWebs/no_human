@@ -120,6 +120,9 @@ llm:
   local_model: null              # see llm.local_* below
   local_base_url: null            # e.g. http://localhost:8000
   local_cli_path: null            # null ⇒ the SDK-bundled CLI
+  opencode_go_model: null         # see llm.opencode_go_* below
+  opencode_go_thinking_tokens: 8000
+  opencode_go_cli_path: null
 
 database:
   path: ~/.no_human/no_human.db   # SQLite (WAL). No Postgres/Redis.
@@ -542,6 +545,17 @@ config, the key never does. If the local server enforces a key, it goes in
 (`backend.py:505`); `worker.backend: local` resolves. It fails only when
 `llm.local_base_url` / `llm.local_model` are unset, or when the URL is not a
 loopback/RFC1918 address (`config.assert_local_backend_mode`).
+
+### `llm.opencode_go_model` / `llm.opencode_go_thinking_tokens` / `llm.opencode_go_cli_path`
+
+Read when `worker.backend` (or a task's `--backend`, or
+`llm.role_backends.reviewer`) is `opencode_go`. `opencode_go_model` is
+**required** in that mode — an id from your OpenCode Go plan, e.g.
+`deepseek-v4.1-flash`. The endpoint is fixed and not configurable; the key is
+`OPENCODE_API_KEY` in `~/.no_human/.env`, never in `config.yaml` (refused at
+load like every other key). `opencode_go_thinking_tokens` becomes the session's
+`MAX_THINKING_TOKENS` (default 8000; `0` turns thinking off). See
+[BACKENDS.md](BACKENDS.md#opencode_go--an-opencode-go-plan).
 
 ### Model picker — `GET /api/models`, `PUT /api/config/models`, `nh config models`
 

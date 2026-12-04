@@ -6,6 +6,7 @@ import {
   submitBody as backendSubmitBody,
   canSubmit as backendCanSubmit,
   showLocalFields as backendShowLocalFields,
+  fieldsFor as backendFieldsFor,
   applyError as applyBackendError,
 } from "./backendPanelView.js";
 
@@ -44,13 +45,16 @@ function CoderBackendRow() {
   }
 
   const selected = pending !== null ? pending : view.current;
-  const lf = view.localFields;
+  // Every backend with inline config fields, and the entry for the one the
+  // dropdown points at (null when it has none).
+  const configurable = view.backendFields;
+  const lf = backendFieldsFor(payload, pending);
   const showLocal = backendShowLocalFields(payload, pending);
   // Effective input values: an unedited field falls back to the server's
   // current value, so the inputs prefill and a Save with no field edits sends
   // nothing for them.
   const values = {};
-  if (lf) for (const f of lf.fields) {
+  for (const entry of configurable) for (const f of entry.fields) {
     values[f.key] = localEdits[f.key] !== undefined ? localEdits[f.key] : f.value;
   }
 
@@ -103,8 +107,8 @@ function CoderBackendRow() {
             // The local backend stays selectable even when currently
             // unavailable — the operator picks it to reveal the two fields that
             // MAKE it available. Every other unavailable backend stays disabled.
-            const configurable = !!lf && o.id === lf.backend;
-            const disabled = o.disabled && !configurable;
+            const isConfigurable = configurable.some((e) => e.backend === o.id);
+            const disabled = o.disabled && !isConfigurable;
             return (
               <option key={o.id} className="ph-no-capture" value={o.id} disabled={disabled} title={o.reason || undefined}>
                 {o.label}{disabled ? " (unavailable)" : ""}
@@ -114,7 +118,7 @@ function CoderBackendRow() {
         </select>
       </label>
       {view.options
-        .filter((o) => o.disabled && !(lf && o.id === lf.backend) && o.short)
+        .filter((o) => o.disabled && !configurable.some((e) => e.backend === o.id) && o.short)
         .map((o) => (
           <div key={o.id} className="ntm-hint ph-no-capture" title={o.reason}>
             <span aria-hidden="true">ⓘ</span> {o.label}: {o.short}
@@ -125,19 +129,27 @@ function CoderBackendRow() {
       </span>
       {showLocal && (
         <div className="local-backend-fields">
-          <div className="ntm-hint">
-            <span aria-hidden="true">ⓘ</span> You run your own
-            Anthropic-compatible server (vLLM, llama.cpp, LM Studio, …) on
-            localhost or an RFC1918 address; no_human points its coder at it.
-            Enter the model id it exposes and its base URL below.{" "}
-            <a
-              href="https://getnohuman.com/docs#backends"
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              Local models docs ↗
-            </a>
-          </div>
+          {lf.hint ? (
+            // Server-owned hint for this backend (e.g. where OpenCode Go's key
+            // lives) — never a backend-specific string of this component's.
+            <div className="ntm-hint">
+              <span aria-hidden="true">ⓘ</span> {lf.hint}
+            </div>
+          ) : (
+            <div className="ntm-hint">
+              <span aria-hidden="true">ⓘ</span> You run your own
+              Anthropic-compatible server (vLLM, llama.cpp, LM Studio, …) on
+              localhost or an RFC1918 address; no_human points its coder at it.
+              Enter the model id it exposes and its base URL below.{" "}
+              <a
+                href="https://getnohuman.com/docs#backends"
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                Local models docs ↗
+              </a>
+            </div>
+          )}
           {lf.fields.map((f) => (
             <label className="auth-label" key={f.key}>
               {f.label}
@@ -153,7 +165,9 @@ function CoderBackendRow() {
           ))}
           {!selectedSubmittable && (
             <div className="ntm-hint">
-              Set both the local model id and base URL to enable Save.
+              {lf.fields.length > 1
+                ? "Fill in every field above to enable Save."
+                : `Set the ${lf.fields[0]?.label || "field"} to enable Save.`}
             </div>
           )}
         </div>

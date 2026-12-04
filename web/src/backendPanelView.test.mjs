@@ -12,6 +12,8 @@ import {
   submitBody,
   canSubmit,
   shortReason,
+  backendFields,
+  fieldsFor,
 } from "./backendPanelView.js";
 
 // One fixture payload shared by every test below — the shape GET
@@ -290,4 +292,83 @@ test("options carry a one-line short reason; available options carry an empty on
   assert.equal(byId.codex.reason, CODEX_UNAVAILABLE_REASON); // full text still there for the tooltip
   assert.equal(byId.codex.short, shortReason(CODEX_UNAVAILABLE_REASON));
   assert.equal(byId.local.short, LOCAL_UNAVAILABLE_REASON);
+});
+
+
+// ---------------------------------------------------------------------------
+// Several configurable backends (`backend_fields`): the local backend and
+// OpenCode Go each carry their own fields, and the row shows the entry for
+// whichever backend the dropdown points at.
+const GO_UNAVAILABLE_REASON =
+  "the backend is 'opencode_go' but no OpenCode key was found.";
+
+function withBackendFields(overrides = {}, goValue = "") {
+  const local = {
+    backend: "local",
+    fields: [
+      { key: "local_model", value: "", label: "Local model", placeholder: "the model id" },
+      { key: "local_base_url", value: "", label: "Local base URL", placeholder: "http://localhost:8000" },
+    ],
+  };
+  const go = {
+    backend: "opencode_go",
+    hint: "Your OpenCode key lives in ~/.no_human/.env as OPENCODE_API_KEY.",
+    fields: [
+      { key: "opencode_go_model", value: goValue, label: "OpenCode Go model", placeholder: "deepseek-v4.1-flash" },
+    ],
+  };
+  return payload({
+    options: [
+      { id: "claude", available: true, reason: "" },
+      { id: "codex", available: true, reason: "" },
+      { id: "local", available: false, reason: LOCAL_UNAVAILABLE_REASON },
+      { id: "opencode_go", available: false, reason: GO_UNAVAILABLE_REASON },
+    ],
+    local_fields: local,
+    backend_fields: [local, go],
+    ...overrides,
+  });
+}
+
+test("backendFields falls back to local_fields for an older server", () => {
+  assert.deepEqual(backendFields(payload()), []);
+  const list = backendFields(withLocalFields());
+  assert.equal(list.length, 1);
+  assert.equal(list[0].backend, "local");
+  assert.equal(list[0].hint, "");
+});
+
+test("backendFields reads every entry, hint included, from backend_fields", () => {
+  const list = backendFields(withBackendFields());
+  assert.deepEqual(list.map((e) => e.backend), ["local", "opencode_go"]);
+  assert.match(list[1].hint, /OPENCODE_API_KEY/);
+  assert.equal(list[1].fields[0].key, "opencode_go_model");
+});
+
+test("fieldsFor returns the selected backend's entry, or null", () => {
+  const p = withBackendFields();
+  assert.equal(fieldsFor(p, null), null, "claude has no fields");
+  assert.equal(fieldsFor(p, "local").backend, "local");
+  assert.equal(fieldsFor(p, "opencode_go").backend, "opencode_go");
+  assert.equal(showLocalFields(p, "opencode_go"), true);
+  assert.equal(showLocalFields(p, "codex"), false);
+});
+
+test("submitBody sends only the selected backend's changed fields", () => {
+  const p = withBackendFields();
+  assert.deepEqual(
+    submitBody(p, "opencode_go", { opencode_go_model: " glm-5.3 ", local_model: "ignored" }),
+    { backend: "opencode_go", opencode_go_model: "glm-5.3" },
+  );
+  assert.deepEqual(
+    submitBody(withBackendFields({ current: "opencode_go" }, "glm-5.3"), null, { opencode_go_model: "glm-5.3" }),
+    null,
+    "nothing changed -> nothing to send",
+  );
+});
+
+test("canSubmit lets an unavailable OpenCode Go be configured, not saved blank", () => {
+  const p = withBackendFields();
+  assert.equal(canSubmit(p, "opencode_go", { opencode_go_model: "" }), false);
+  assert.equal(canSubmit(p, "opencode_go", { opencode_go_model: "deepseek-v4.1-flash" }), true);
 });

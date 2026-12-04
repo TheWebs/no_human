@@ -70,6 +70,16 @@ def assert_task_backend_usable(name: str | None, config: dict[str, Any] | None) 
                 "this task asked for `--backend local` but `llm.local_model` "
                 "is not set. Set it in config.yaml: llm: local_model: <the "
                 "model id the local server exposes>")
+    elif name == "opencode_go":
+        from ..agent.backend import BackendUnavailable, assert_opencode_go_mode
+        llm_cfg = (config or {}).get("llm") or {}
+        assert_opencode_go_mode()
+        if not str(llm_cfg.get("opencode_go_model") or "").strip():
+            raise BackendUnavailable(
+                "this task asked for `--backend opencode_go` but "
+                "`llm.opencode_go_model` is not set. Set it in Settings → "
+                "Models (Coder backend) or in config.yaml: llm: "
+                "opencode_go_model: <an id from your OpenCode Go plan>")
 
 
 def build_orchestrator(config, store: Store, *, event_sink: Any = None,

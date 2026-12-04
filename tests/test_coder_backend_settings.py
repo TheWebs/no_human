@@ -231,7 +231,7 @@ def test_a_fourth_supported_backends_entry_shows_up_in_the_options_with_no_code_
     payload = backend_settings_module.backend_payload(cfg.data, config_path)
 
     ids = [o["id"] for o in payload["options"]]
-    assert ids == ["claude", "codex", "local", "stub-fourth"]
+    assert ids == ["claude", "codex", "local", "opencode_go", "stub-fourth"]
     fourth = next(o for o in payload["options"] if o["id"] == "stub-fourth")
     assert fourth["available"] is True
     assert fourth["reason"] == ""

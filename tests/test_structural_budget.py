@@ -2189,7 +2189,14 @@ FROZEN_FILE_LINES = {
     # its explanatory comment -- the opt-in that lets a named bot's
     # comments/reviews count as human feedback despite `user.type ==
     # "Bot"`. Measured on this tree with the scanner below.
-    "config.py": 3726,
+    # 3726 -> 3760 (+34): the `opencode_go` backend's config surface
+    # (OPENCODE_API_KEY_VAR, its banned-in-config entry, the three
+    # `llm.opencode_go_*` defaults, the model-id check in the Settings field
+    # writer) plus the `_splice_llm_scalar` fix that removes a hand-edited
+    # block value's children instead of leaving unparseable YAML. The
+    # backend's own logic (env, session header, key assertion) lives in
+    # agent/backend.py, not here. Measured on this tree with the scanner below.
+    "config.py": 3760,
     # +61: the tamper-adjudication one-bounded-retry contract (mechanical-
     # failure classification + the extracted `_review_tamper_adjudication`
     # helper that keeps `AdversarialReviewer.review` itself under the

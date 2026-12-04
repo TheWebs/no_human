@@ -58,7 +58,7 @@ async def test_get_coder_backend_lists_every_supported_backend_with_availability
     assert data["current"] == "claude"
     assert data["default"] == "claude"
     ids = [o["id"] for o in data["options"]]
-    assert ids == ["claude", "codex", "local"]
+    assert ids == ["claude", "codex", "local", "opencode_go"]
     # No llm.local_base_url has been written yet: "local" must be greyed out
     # right here, at GET time — never deferred to a submit that then fails.
     local = next(o for o in data["options"] if o["id"] == "local")

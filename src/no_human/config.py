@@ -181,6 +181,9 @@ CODEX_SUBSCRIPTION_SCRUB_VARS = (
 # backend seam that would use it.
 LOCAL_LLM_API_KEY_VAR = "LOCAL_LLM_API_KEY"
 
+# The OpenCode Go backend's key: ~/.no_human/.env only, never config.yaml.
+OPENCODE_API_KEY_VAR = "OPENCODE_API_KEY"
+
 # The welcome email's transport (email/send.py). Read from ~/.no_human/.env
 # or the process environment, exactly like every other credential here —
 # NEVER config.yaml, enforced below by `_reject_api_key_in_config`.
@@ -1573,6 +1576,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "local_model": None,        # model id the local server exposes
         "local_base_url": None,     # e.g. http://localhost:8000 — REQUIRED in local mode
         "local_cli_path": None,     # None ⇒ the SDK-bundled CLI
+        # --- OpenCode Go backend (docs/BACKENDS.md) ---
+        "opencode_go_model": None,  # e.g. deepseek-v4.1-flash — REQUIRED in opencode_go mode
+        "opencode_go_thinking_tokens": 8000,  # MAX_THINKING_TOKENS; 0 = off
+        "opencode_go_cli_path": None,  # None ⇒ the SDK-bundled CLI
         # MoA (Mixture-of-Agents) planning fan-out — on by default. Runs N
         # independent plan proposals from different angles, then ONE
         # aggregator call synthesizes a single plan (evidence-based synthesis,
@@ -2958,11 +2965,32 @@ def _splice_llm_scalar(lines: list[str], key: str, value: str) -> None:
         if line.strip() and not line[:1].isspace():
             end = i
             break
+    # Only a DIRECT child of `llm:` may match: a deeper line that happens to
+    # start with the same key belongs to some nested mapping.
+    child_indent = None
     for i in range(start + 1, end):
         stripped = lines[i].lstrip()
-        if stripped.startswith(f"{key}:"):
-            indent = lines[i][: len(lines[i]) - len(stripped)]
+        if stripped and not stripped.startswith("#"):
+            child_indent = len(lines[i]) - len(stripped)
+            break
+    for i in range(start + 1, end):
+        stripped = lines[i].lstrip()
+        indent_len = len(lines[i]) - len(stripped)
+        if stripped.startswith(f"{key}:") and (child_indent is None or indent_len == child_indent):
+            indent = lines[i][:indent_len]
             lines[i] = f"{indent}{key}: {value}"
+            # A hand-edited BLOCK value's children go with it, or the result
+            # no longer parses (tests/test_config_splice_block_value.py).
+            j = i + 1
+            while j < end:
+                child = lines[j]
+                child_stripped = child.lstrip()
+                if child_stripped and (len(child) - len(child_stripped)) <= indent_len:
+                    break
+                j += 1
+            while j > i + 1 and not lines[j - 1].strip():
+                j -= 1
+            del lines[i + 1:j]
             break
     else:
         lines.insert(start + 1, f"  {key}: {value}")
@@ -3496,15 +3524,15 @@ def set_concurrency(
 #: ``llm.*`` value; the URL's safety boundary (loopback/RFC1918 only, no
 #: userinfo) is enforced by :func:`assert_local_backend_mode` at write time
 #: here and again at ``make_backend`` time.
-_LOCAL_BACKEND_KEYS = ("local_model", "local_base_url")
+_LOCAL_BACKEND_KEYS = ("local_model", "local_base_url", "opencode_go_model")
 
 
 def set_local_backend_fields(
     updates: dict[str, str], config_path: Path = CONFIG_PATH
 ) -> dict[str, str]:
-    """Splice ``llm.local_model`` / ``llm.local_base_url`` into config.yaml,
-    one atomic write, preserving comments — the ``set_model_ids`` twin for the
-    local backend's two non-secret config fields.
+    """Splice ``llm.local_model`` / ``llm.local_base_url`` /
+    ``llm.opencode_go_model`` into config.yaml, one atomic write, preserving
+    comments — the ``set_model_ids`` twin for the non-secret backend fields.
 
     ``local_base_url`` is validated through :func:`assert_local_backend_mode`
     BEFORE the file is touched, so a public/DNS/userinfo URL is refused with
@@ -3525,6 +3553,12 @@ def set_local_backend_fields(
     base_url = updates.get("local_base_url", "").strip()
     if base_url:
         assert_local_backend_mode(base_url)  # raises AuthError on a bad URL
+    go_model = updates.get("opencode_go_model", "").strip()
+    if go_model and not _MODEL_ID_SHAPE_RE.fullmatch(go_model):
+        raise ValueError(
+            "opencode_go_model must be a bare model id (letters, digits, '.', "
+            f"'_', '-' only), got {go_model!r}"
+        )
 
     load_config(config_path)  # materialize a default file if there is none
     original = config_path.read_text(encoding="utf-8")
@@ -3601,7 +3635,7 @@ def _reject_api_key_in_config(data: dict[str, Any]) -> None:
     The rule now also covers a credential smuggled inside a URL, since
     ``llm.local_base_url`` is a URL and not a bare key.
     """
-    banned = {API_KEY_VAR, CODEX_API_KEY_VAR, RESEND_API_KEY_VAR}
+    banned = {API_KEY_VAR, CODEX_API_KEY_VAR, RESEND_API_KEY_VAR, OPENCODE_API_KEY_VAR}
 
     def walk(node: Any) -> None:
         if isinstance(node, dict):

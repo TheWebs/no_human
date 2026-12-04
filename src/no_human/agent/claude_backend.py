@@ -556,6 +556,7 @@ class ClaudeBackend:
         system_prompt: str | None = None,
         compact_window_tokens: int | None = None,
         extra_env: dict[str, str] | None = None,
+        run_env: Callable[[Path], dict[str, str]] | None = None,
         cli_path: str | None = None,
         capabilities: BackendCapabilities | None = None,
     ):
@@ -621,6 +622,12 @@ class ClaudeBackend:
         # construction site) means "inject nothing"; `make_backend`'s local
         # branch is the only caller that passes a non-empty dict.
         self.extra_env = dict(extra_env or {})
+        # Per-RUN env entries, computed from each call's `cwd` and merged after
+        # `extra_env`. The worker pool reuses one backend instance across tasks,
+        # so anything that must differ per task (the OpenCode Go session
+        # header) cannot live in `extra_env`. `None` (every other construction
+        # site) means "inject nothing".
+        self.run_env = run_env
         # Absolute path to a `claude` CLI binary. `None` (every existing
         # construction site) means "let the SDK resolve its own bundled CLI",
         # exactly as before this parameter existed.
@@ -711,6 +718,8 @@ class ClaudeBackend:
         if self.compact_window_tokens:
             env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(int(self.compact_window_tokens))
         env.update(self.extra_env)
+        if self.run_env is not None:
+            env.update(self.run_env(cwd))
         # The agent-session mark (session_mark.py): every subprocess this
         # backend launches is stamped so the gate-ending act sites can refuse
         # a caller descended from it, regardless of how that caller is

@@ -6,6 +6,18 @@ All notable changes to no_human. The format follows
 
 ## [Unreleased]
 
+### Added
+- **`opencode_go` coding backend.** Runs the coder — and, by explicit
+  Settings choice, the reviewer — on an OpenCode Go plan through its
+  Anthropic endpoint, with no proxy in between. Same `claude` CLI harness as
+  `local`; the endpoint is a fixed constant, the key is `OPENCODE_API_KEY` in
+  `~/.no_human/.env`, and every run carries the `x-opencode-session` header Go
+  requires, derived from the worktree so a task keeps one cache session across
+  turns and attempts. Background and subagent calls are pinned to the Go model,
+  and the thinking budget is explicit (`llm.opencode_go_thinking_tokens`).
+  Configurable from Settings → Models (Coder backend). See
+  `docs/BACKENDS.md`.
+
 ### Fixed
 - **A grill "done" response with null/empty acceptance criteria now warns
   instead of proceeding silently.** `parse_grill_response` and the
