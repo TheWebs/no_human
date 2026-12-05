@@ -47,6 +47,13 @@ from ..review.wiring_evidence import (
 )
 from ..core.jsonparse import loads_lenient
 from ..core.task import Task
+from .diff_cap import diff_cap_from_config
+from .generated_paths import (
+    exclude_pathspecs,
+    generated_changes,
+    generated_paths_from_config,
+    render_generated_section,
+)
 from .diff_coverage import (
     DiffCoverageError,
     InspectionTracker,
@@ -464,7 +471,9 @@ class ReviewDecision:
         return d
 
 
-def _git_diff(repo_path: Path, before: str = "HEAD~1", after: str = "HEAD") -> tuple[str, int, list[str]]:
+def _git_diff(repo_path: Path, before: str = "HEAD~1", after: str = "HEAD",
+              generated: tuple[str, ...] = (),
+              cap: int | None = None) -> tuple[str, int, list[str]]:
     """Return (truncated_diff, total_length).
 
     `--no-ext-diff --no-textconv` are a SECURITY boundary, not formatting:
@@ -474,20 +483,27 @@ def _git_diff(repo_path: Path, before: str = "HEAD~1", after: str = "HEAD") -> t
     (no OS sandbox). The env is additionally scrubbed of foreign secrets via
     `_git_subprocess_env` so an executed program finds no credential; the two
     flags mean it is not spawned in the first place. Mirrors the hardening on
-    `lint_evidence.py`/`testing/ownership.py` and `vcs/git.GitRepo`."""
+    `lint_evidence.py`/`testing/ownership.py` and `vcs/git.GitRepo`.
+
+    `generated` (operator's `review.generated_paths`): matching files leave the
+    patch and are listed with line counts instead — see `generated_paths`.
+    `cap` is the operator's `review.diff_cap_chars` on the gate path."""
     from ..vcs.git import _git_subprocess_env
 
     proc = subprocess.run(
         ["git", "-c", "core.fsmonitor=false", "diff", f"{before}..{after}",
-         "--stat", "--patch", "--no-color", "--no-ext-diff", "--no-textconv"],
+         "--stat", "--patch", "--no-color", "--no-ext-diff", "--no-textconv",
+         *exclude_pathspecs(generated)],
         cwd=repo_path, capture_output=True, text=True,
         env=_git_subprocess_env("diff"),
     )
     raw = proc.stdout or ""
     try:
-        rendered, cut_paths = budget_diff(raw, _DIFF_CAP)
+        rendered, cut_paths = budget_diff(raw, _DIFF_CAP if cap is None else cap)
     except DiffCoverageError as exc:
         raise ReviewerUnavailable(f"review diff coverage unavailable: {exc}") from exc
+    rendered += render_generated_section(
+        generated_changes(repo_path, before, after, generated))
     return rendered, len(raw), cut_paths
 
 
@@ -581,6 +597,7 @@ def _file_text(repo_path: Path, after: str, path: str) -> str | None:
 
 def _full_file_context(
     repo_path: Path, before: str, after: str, *, cap: int = _FILES_CAP,
+    skip: frozenset[str] = frozenset(),
 ) -> tuple[str, list[str]]:
     """Return (rendered_block, paths_omitted_because_they_did_not_fit).
 
@@ -598,6 +615,8 @@ def _full_file_context(
     """
     texts: dict[str, str] = {}
     for p in _changed_paths(repo_path, before, after):
+        if p in skip:  # operator-declared generated file (`generated_paths`)
+            continue
         t = _file_text(repo_path, after, p)
         if t is not None:
             texts[p] = t
@@ -2479,7 +2498,13 @@ class AdversarialReviewer:
         on_event: Callable | None = None,
         timeout: int | None = None,
         code_review_timeout: int | None = None,
+        generated_paths: tuple[str, ...] = (),
+        diff_cap: int | None = None,
     ):
+        # Operator's `review.generated_paths` globs and `review.diff_cap_chars`
+        # (see `generated_paths` and `diff_cap`); defaults change nothing.
+        self._generated_paths = tuple(generated_paths)
+        self._diff_cap = diff_cap  # None ⇒ `_DIFF_CAP` at call time
         if backend is not None:
             self._backend = backend
         else:
@@ -2508,6 +2533,20 @@ class AdversarialReviewer:
         self._code_review_timeout = (
             _CODE_REVIEW_TIMEOUT if code_review_timeout is None
             else int(code_review_timeout))
+
+    def _gate_diff(
+        self, repo_path: Path, before: str, after: str,
+    ) -> tuple[str, int, list[str], str, list[str]]:
+        """The gate's diff and full-file context, with the operator's
+        `review.generated_paths` left out of both, at the operator's
+        `review.diff_cap_chars` (see `generated_paths` and `diff_cap`)."""
+        diff, total, cut_paths = _git_diff(
+            repo_path, before, after, self._generated_paths, self._diff_cap)
+        skip = frozenset(p for p, _a, _d in generated_changes(
+            repo_path, before, after, self._generated_paths))
+        full_files, omitted = _full_file_context(
+            repo_path, before, after, skip=skip)
+        return diff, total, cut_paths, full_files, omitted
 
     @classmethod
     def from_config(
@@ -2555,6 +2594,8 @@ class AdversarialReviewer:
             on_event=on_event,
             timeout=review_timeout_seconds(data),
             code_review_timeout=code_review_timeout_seconds(data),
+            generated_paths=generated_paths_from_config(data),
+            diff_cap=diff_cap_from_config(data),
         )
 
     async def _review_tamper_adjudication(
@@ -2723,10 +2764,8 @@ class AdversarialReviewer:
             # See `_bounded_override_diff` for why this differs from _git_diff.
             diff, diff_total_len = _bounded_override_diff(diff_override)
         else:
-            diff, diff_total_len, cut_paths = _git_diff(repo_path, before_ref, after_ref)
-            full_files, omitted_files = _full_file_context(
-                repo_path, before_ref, after_ref,
-            )
+            (diff, diff_total_len, cut_paths, full_files,
+             omitted_files) = self._gate_diff(repo_path, before_ref, after_ref)
         root_mismatch = _root_mismatch_for_diff_override(
             repo_path, reviewed_sha, diff_override, before_ref,
         )

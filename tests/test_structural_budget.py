@@ -2329,7 +2329,15 @@ FROZEN_FILE_LINES = {
     # and branches the retry prompt to append that note only when the
     # rejected round's reason names files cut by `budget_diff`. Measured on
     # this tree.
-    "review/reviewer.py": 3373,
+    # 3373 -> 3412 (+39): "review.generated_paths" and "review.diff_cap_chars"
+    # — `_git_diff` excludes the operator's generated globs from the patch,
+    # appends their line counts and takes the operator's cap;
+    # `_full_file_context` skips the generated files; the reviewer carries
+    # both settings from `from_config` to the gate call through `_gate_diff`
+    # (kept out of `review()`, which stays at 300 lines or fewer). Parsing,
+    # pathspecs and the rendered note live in `review/generated_paths.py`, the
+    # cap's validation in `review/diff_cap.py`. Measured on this tree.
+    "review/reviewer.py": 3412,
     # 2706 -> 2711 (+5): pre-existing red on main at 03b262d23 (e922e9b4's
     # landing, change-scoped tests missed the ratchet) — repaired, measured,
     # on this merge; same cause as the two function-level wake.py bumps above.

@@ -17,6 +17,16 @@ All notable changes to no_human. The format follows
   and the thinking budget is explicit (`llm.opencode_go_thinking_tokens`).
   Configurable from Settings → Models (Coder backend). See
   `docs/BACKENDS.md`.
+- **`review.generated_paths`.** Operator-declared globs for generated files
+  (migration snapshots, a generated API contract). They leave the review
+  patch and the full-file context and are listed with line counts instead,
+  so they stop pushing hand-written files over the 60K-char diff cap, and the
+  coverage guard never requires the reviewer to open them. Empty by default:
+  byte-identical review diffs. See `docs/configuration.md`.
+- **`review.diff_cap_chars`.** The size of the gate reviewer's diff, 60000
+  chars by default as before. Raise it for a reviewer with a large context
+  window, so a big task is shown whole instead of cut into files the
+  reviewer must open one by one. See `docs/configuration.md`.
 
 ### Fixed
 - **A grill "done" response with null/empty acceptance criteria now warns
