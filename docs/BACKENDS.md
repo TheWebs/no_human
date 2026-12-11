@@ -13,7 +13,10 @@ The default is unchanged and always will be the default unless you change it.
 Everything except the coder — planner, supervisor, utility, intake — stays on
 Claude regardless of this setting; those model tiers are fixed by the
 project's non-negotiable constraints, and the amendment that sanctioned a
-second *coding* backend moved none of them. The reviewer stays on Claude
+second *coding* backend moved none of them. The planner stays on Claude by
+DEFAULT, but an explicit `llm.role_backends.planner` Settings choice moves
+every planning session to it (see "Planner" under `opencode_go` below),
+disclosed as its own "Planner backend" fact. The reviewer stays on Claude
 (`claude-opus-4-8`) by DEFAULT too, but an explicit `llm.role_backends.reviewer`
 Settings choice is honored independent of the coder's backend — disclosed on
 the task detail as its own "Reviewer backend" fact and in the PR body, never
@@ -392,6 +395,17 @@ does not know, which the Go models' Anthropic APIs are not guaranteed to accept.
 model; pick one from a different family than the coder's. The reviewer must
 produce a structured verdict; a model that returns prose instead fails the
 round as "unparseable", so test a reviewer model on a small task first.
+
+**Planner.** `llm.role_backends.planner: {backend: opencode_go, model: <id>}`
+(Settings → Models → Planner backend) moves **every** planning session to Go:
+the single planner, the trivial tier (which otherwise plans on the utility
+model), the MoA proposers and the aggregator. Without the entry, planning is
+exactly the Claude session it always was. The choice is checked at startup —
+a missing `OPENCODE_API_KEY` refuses to start rather than letting plans
+silently degrade to "planning failed" — and its usage groups under session
+ids `nh-planner-…` in the OpenCode Console export. With MoA on (the default),
+a complex task runs four planning sessions on the chosen model, so prefer a
+model with a generous Go allowance.
 
 **Honest limits.** The same as `local` — answer quality is the Go model's;
 `cache_creation_accounting` is off; cost figures price at the unknown-model

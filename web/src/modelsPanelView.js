@@ -106,7 +106,13 @@ export function modelsPanelView(payload) {
 //   - `{backend, model}`: sends `{role_backends: {reviewer: {backend,
 //     model}}}` UNLESS it is identical to the server's current explicit
 //     choice already.
-export function pendingBody(payload, pending, pendingRoleBackend) {
+//
+// `pendingRoleBackends` (optional) generalizes the same three-state contract
+// to every role that carries a `backend` block (today reviewer and planner):
+// a `{role: undefined | null | {backend, model}}` map. The third argument is
+// kept as the reviewer's own edit, so every existing caller is unchanged; a
+// reviewer value in the map wins over it only when the third is undefined.
+export function pendingBody(payload, pending, pendingRoleBackend, pendingRoleBackends = {}) {
   const roles = payload?.roles;
   if (!Array.isArray(roles)) return {};
   const out = {};
@@ -118,18 +124,21 @@ export function pendingBody(payload, pending, pendingRoleBackend) {
       out[r.key] = next;
     }
   }
-  if (pendingRoleBackend !== undefined) {
-    const reviewer = roles.find((r) => r.role === "reviewer");
-    const current = reviewer && reviewer.backend ? reviewer.backend : null;
+  const edits = { ...(pendingRoleBackends || {}) };
+  if (pendingRoleBackend !== undefined) edits.reviewer = pendingRoleBackend;
+  for (const [role, edit] of Object.entries(edits)) {
+    if (edit === undefined) continue;
+    const row = roles.find((r) => r.role === role);
+    const current = row && row.backend ? row.backend : null;
     const currentlyDefault = !current || current.is_default;
-    if (pendingRoleBackend === null) {
-      if (!currentlyDefault) out.role_backends = { reviewer: null };
+    if (edit === null) {
+      if (!currentlyDefault) out.role_backends = { ...(out.role_backends || {}), [role]: null };
     } else {
       const same =
         !currentlyDefault &&
-        current.backend === pendingRoleBackend.backend &&
-        current.model === pendingRoleBackend.model;
-      if (!same) out.role_backends = { reviewer: pendingRoleBackend };
+        current.backend === edit.backend &&
+        current.model === edit.model;
+      if (!same) out.role_backends = { ...(out.role_backends || {}), [role]: edit };
     }
   }
   return out;
@@ -156,9 +165,12 @@ export function resetBody(payload) {
   for (const r of roles) {
     if (r.default !== savedOf(r)) out[r.key] = r.default;
   }
-  const reviewer = roles.find((r) => r.role === "reviewer");
-  if (reviewer && reviewer.backend && reviewer.backend.is_default === false) {
-    out.role_backends = { reviewer: null };
+  // Every role with an explicit backend (reviewer, planner) goes back to its
+  // default — the same "reset means the server's default" rule.
+  for (const r of roles) {
+    if (r.backend && r.backend.is_default === false) {
+      out.role_backends = { ...(out.role_backends || {}), [r.role]: null };
+    }
   }
   return out;
 }
@@ -191,8 +203,15 @@ export function resetBody(payload) {
 //     the trimmed model is non-empty AND the selected backend is not a
 //     `disabled` entry in `backendOptions`.
 export function reviewerBackendView(payload, pendingRoleBackend, backendOptions = []) {
+  return roleBackendView(payload, "reviewer", pendingRoleBackend, backendOptions);
+}
+
+// roleBackendView(payload, role, pendingValue, backendOptions) — the same
+// derivation as reviewerBackendView, for any role whose row carries a
+// `backend` block (reviewer, planner). `null` for a role without one.
+export function roleBackendView(payload, role, pendingRoleBackend, backendOptions = []) {
   const roles = payload?.roles;
-  const reviewer = Array.isArray(roles) ? roles.find((r) => r.role === "reviewer") : null;
+  const reviewer = Array.isArray(roles) ? roles.find((r) => r.role === role) : null;
   if (!reviewer || !reviewer.backend) return null;
 
   const saved = {
@@ -206,7 +225,8 @@ export function reviewerBackendView(payload, pendingRoleBackend, backendOptions 
       : pendingRoleBackend === null
         ? { backend: "", model: "", isDefault: true }
         : { backend: pendingRoleBackend.backend, model: pendingRoleBackend.model, isDefault: false };
-  const unsaved = "role_backends" in pendingBody(payload, {}, pendingRoleBackend);
+  const unsaved =
+    role in (pendingBody(payload, {}, undefined, { [role]: pendingRoleBackend }).role_backends || {});
   const submittable =
     selected.isDefault
       ? true

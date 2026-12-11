@@ -206,6 +206,14 @@ export function nonDefaultReviewer(modelsEvent) {
   return { non_default_reviewer: entry.backend, model: entry.model || "" };
 }
 
+// Same digest fact for a planner moved off its Claude default in Settings
+// (`role_backends.planner` on the models event).
+export function nonDefaultPlanner(modelsEvent) {
+  const entry = modelsEvent?.role_backends?.planner;
+  if (!entry || !entry.backend) return null;
+  return { backend: entry.backend, model: entry.model || "" };
+}
+
 export function taskSummary(events) {
   if (!events.length) return null;
   const attempts = events.filter((e) => e.kind === "attempt_start").length;
@@ -253,6 +261,11 @@ export function taskSummary(events) {
   if (reviewerBackend) {
     facts.push(["Reviewer backend",
       `${reviewerBackend.non_default_reviewer}${reviewerBackend.model ? ` ${reviewerBackend.model}` : ""} (chosen in Settings)`]);
+  }
+  const plannerBackend = nonDefaultPlanner(models);
+  if (plannerBackend) {
+    facts.push(["Planner backend",
+      `${plannerBackend.backend}${plannerBackend.model ? ` ${plannerBackend.model}` : ""} (chosen in Settings)`]);
   }
   if (pr) facts.push(["PR", pr.text]);
   const ci_gate = events.filter(

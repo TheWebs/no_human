@@ -538,17 +538,20 @@ async def test_put_persists_correct_kind_for_role_backends_only_event(client, st
 
 @pytest.mark.asyncio
 async def test_get_models_reviewer_row_carries_default_backend_block(client):
-    """The reviewer row (only) carries `effective_role_backend`'s default
-    shape verbatim on a fresh install — every other role has no `backend`
-    key at all."""
+    """The reviewer and planner rows (only) carry `effective_role_backend`'s
+    default shape verbatim on a fresh install — every other role has no
+    `backend` key at all."""
     r = await client.get("/api/models")
     body = r.json()
     rows = {row["role"]: row for row in body["roles"]}
     assert rows["reviewer"]["backend"] == {
         "backend": "claude", "model": "claude-opus-4-8", "is_default": True,
     }
+    assert rows["planner"]["backend"] == {
+        "backend": "claude", "model": rows["planner"]["saved"], "is_default": True,
+    }
     for role, row in rows.items():
-        if role != "reviewer":
+        if role not in ("reviewer", "planner"):
             assert "backend" not in row
 
 
@@ -556,10 +559,23 @@ async def test_get_models_reviewer_row_carries_default_backend_block(client):
 async def test_put_role_backends_unknown_role_is_422(client):
     r = await client.put(
         "/api/config/models",
-        json={"role_backends": {"planner": {"backend": "claude", "model": "claude-opus-5"}}},
+        json={"role_backends": {"supervisor": {"backend": "claude", "model": "claude-opus-5"}}},
     )
     assert r.status_code == 422
-    assert "planner" in r.text
+    assert "supervisor" in r.text
+
+
+@pytest.mark.asyncio
+async def test_put_role_backends_accepts_the_planner(client, tmp_path):
+    r = await client.put(
+        "/api/config/models",
+        json={"role_backends": {"planner": {"backend": "claude", "model": "claude-opus-5"}}},
+    )
+    assert r.status_code == 200
+    on_disk = nh_config.load_config(tmp_path / "config.yaml")
+    assert on_disk.data["llm"]["role_backends"]["planner"] == {
+        "backend": "claude", "model": "claude-opus-5",
+    }
 
 
 @pytest.mark.asyncio
@@ -699,7 +715,7 @@ async def test_a_refused_put_with_an_unknown_role_writes_no_scalar(client, tmp_p
         "/api/config/models",
         json={
             "utility_model": "claude-opus-5",
-            "role_backends": {"planner": {"backend": "claude", "model": "claude-opus-5"}},
+            "role_backends": {"supervisor": {"backend": "claude", "model": "claude-opus-5"}},
         },
     )
     assert r.status_code == 422

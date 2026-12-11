@@ -366,7 +366,7 @@ def test_set_role_backend_rejects_an_unknown_role(tmp_path):
     config_path = tmp_path / "config.yaml"
     load_config(config_path)
     with pytest.raises(ValueError, match="not supported"):
-        set_role_backend("planner", "claude", "claude-opus-5", config_path=config_path)
+        set_role_backend("supervisor", "claude", "claude-opus-5", config_path=config_path)
 
 
 def test_set_role_backend_rejects_an_unsupported_backend(tmp_path):
@@ -380,7 +380,7 @@ def test_set_role_backend_rejects_an_unsupported_backend(tmp_path):
     "bad_yaml",
     [
         'llm:\n  role_backends: "not-a-mapping"\n',
-        "llm:\n  role_backends:\n    planner: {backend: claude, model: claude-opus-5}\n",
+        "llm:\n  role_backends:\n    supervisor: {backend: claude, model: claude-opus-5}\n",
         "llm:\n  role_backends:\n    reviewer: not-a-mapping\n",
         "llm:\n  role_backends:\n    reviewer: {backend: claude, model: claude-sonnet-5, extra: 1}\n",
         "llm:\n  role_backends:\n    reviewer: {backend: gemini, model: claude-sonnet-5}\n",
@@ -411,10 +411,14 @@ def test_load_config_accepts_a_well_shaped_role_backends_entry(tmp_path):
     }
 
 
-def test_role_backend_roles_whitelist_is_reviewer_only():
-    """§6d wires the reviewer only — planner/supervisor/utility/intake are
-    future entries through the SAME seam, not silently already-on."""
-    assert tuple(ROLE_BACKEND_ROLES) == ("reviewer",)
+def test_role_backend_roles_whitelist_is_reviewer_and_planner():
+    """§6d wired the reviewer; the planner joined it. Supervisor/utility/
+    intake are future entries through the SAME seam, not silently already-on,
+    and the load-time whitelist in config.py is kept equal to this one."""
+    from no_human.config import _ROLE_BACKENDS_ROLE_WHITELIST
+
+    assert tuple(ROLE_BACKEND_ROLES) == ("reviewer", "planner")
+    assert tuple(_ROLE_BACKENDS_ROLE_WHITELIST) == tuple(ROLE_BACKEND_ROLES)
 
 
 def test_task_config_cannot_set_a_role_backend():

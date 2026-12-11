@@ -167,3 +167,25 @@ test("task digest: a default reviewer adds no reviewer-backend fact", () => {
   assert.equal(s.facts.find(([l]) => l === "Reviewer backend"), undefined);
   assert.equal(s.non_default_reviewer, null);
 });
+
+
+test("task digest: a non-default planner adds a Planner backend fact", () => {
+  const events = [
+    { kind: "attempt_start", ts: 1, text: "attempt 1" },
+    { kind: "models", ts: 2, text: "coder=glm-5.3 · planner=glm-5.3",
+      role_backends: { planner: { backend: "opencode_go", model: "glm-5.3" } } },
+  ];
+  const summary = taskSummary(events);
+  const fact = summary.facts.find(([k]) => k === "Planner backend");
+  assert.ok(fact, "the planner override must be its own digest fact");
+  assert.equal(fact[1], "opencode_go glm-5.3 (chosen in Settings)");
+});
+
+test("task digest: a default planner adds no Planner backend fact", () => {
+  const events = [
+    { kind: "attempt_start", ts: 1, text: "attempt 1" },
+    { kind: "models", ts: 2, text: "coder=claude-sonnet-5" },
+  ];
+  const summary = taskSummary(events);
+  assert.equal(summary.facts.find(([k]) => k === "Planner backend"), undefined);
+});

@@ -3658,11 +3658,11 @@ def _reject_api_key_in_config(data: dict[str, Any]) -> None:
     walk(data)
 
 
-#: Roles that may appear as a key in `llm.role_backends`. Constraint §6d wires
-#: the reviewer only; planner/supervisor/utility/intake are future entries —
-#: adding one here is a deliberate whitelist edit, not something a stray
-#: config value can smuggle in.
-_ROLE_BACKENDS_ROLE_WHITELIST = ("reviewer",)
+#: Roles that may appear as a key in `llm.role_backends` (§6d: reviewer, then
+#: planner). Supervisor/utility/intake are future entries — adding one is a
+#: deliberate whitelist edit, never smuggled in by a stray config value. Kept
+#: equal to `role_backend_settings.ROLE_BACKEND_ROLES` (pinned by a test).
+_ROLE_BACKENDS_ROLE_WHITELIST = ("reviewer", "planner")
 
 
 def _reject_invalid_role_backends(data: dict[str, Any]) -> None:

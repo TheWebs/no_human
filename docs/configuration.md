@@ -605,8 +605,11 @@ here takes effect on restart.
 
 **`llm.role_backends`** (constraint §6d) is a separate, additive key on the
 same body: `{"role_backends": {"reviewer": {"backend": ..., "model": ...} |
-null}}`. Today only `"reviewer"` is accepted — every other role stays pinned
-to Claude with no override front door. This does not replace `llm.
+null, "planner": ...}}`. `"reviewer"` and `"planner"` are accepted — every
+other role stays pinned to Claude with no override front door. A `planner`
+entry moves every planning session (single, trivial tier, MoA proposers and
+aggregator) and its model is checked for availability as the entry's own
+model, never the coder's `opencode_go_model`/`local_model`. This does not replace `llm.
 review_model`: `review_model` still names the model id in the vendor-pinned
 default case; `role_backends.reviewer`, when present, is what actually
 constructs the reviewer's backend, and `GET /api/models`'s reviewer row
@@ -620,7 +623,7 @@ unknown role name in `role_backends` is a `422`, never silently ignored. A
 non-default reviewer choice is disclosed, never silent: the `models` event
 carries a `role_backends.reviewer` `{backend, model}` kwarg which
 `web/src/summaries.js` renders as its own, un-clipped "Reviewer backend"
-digest fact on the task detail (the models line itself is clipped at 110
+digest fact (and `role_backends.planner` as a "Planner backend" fact) on the task detail (the models line itself is clipped at 110
 chars — a four-role production string is already past that, so an appended
 suffix there could never render) — and the PR body's evidence table gets an
 additional `| Reviewer model | ... |` row — the existing

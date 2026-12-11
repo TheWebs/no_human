@@ -35,7 +35,14 @@ from typing import Any, Callable, Iterable, Literal
 from urllib.parse import quote as _url_quote
 
 from ..agent.advisory import advisory_backend
-from ..agent.backend import AgentEvent, CodingBackend, local_run_without_subscription, resolve_backend_name
+from ..agent.backend import (
+    AgentEvent,
+    CodingBackend,
+    explicit_role_backend,
+    local_run_without_subscription,
+    make_backend,
+    resolve_backend_name,
+)
 from ..agent.claude_backend import (
     TRANSPORT_DIAGNOSIS_MARKER as _TRANSPORT_BLOCKER_MARKER,
     ClaudeBackend,
@@ -4459,7 +4466,8 @@ class Orchestrator:
             # The planner and supervisor backends are built per call, so there
             # is no live object yet; the fan-out event records the model the
             # planner was actually handed.
-            "planner": llm.get("planner_model", llm.get("review_model")),
+            "planner": (explicit_role_backend(self.config, PLANNER_ROLE) or {}).get(
+                "model") or llm.get("planner_model", llm.get("review_model")),
             "reviewer": getattr(self.reviewer, "model", None),
             "supervisor": llm.get("supervisor_model"),
         }
@@ -4488,6 +4496,13 @@ class Orchestrator:
         from .role_backend_settings import effective_role_backend
         reviewer_effective = effective_role_backend(self.config, "reviewer")
         role_backends: dict[str, dict[str, str]] = {}
+        planner_effective = effective_role_backend(self.config, PLANNER_ROLE)
+        if not planner_effective["is_default"]:
+            # Built per call (`_planner_backend`), so the config IS the answer.
+            role_backends[PLANNER_ROLE] = {
+                "backend": planner_effective["backend"],
+                "model": planner_effective["model"],
+            }
         if not reviewer_effective["is_default"]:
             # The resolver says WHETHER the reviewer is non-default; the
             # constructed reviewer object (when one exists) says WHAT
@@ -18957,10 +18972,7 @@ class Orchestrator:
             self.emit("planning", "skipped (code_review kind)")
             return ""
 
-        planner_model = self.config.get("llm", {}).get(
-            "planner_model",
-            self.config.get("llm", {}).get("review_model", "claude-opus-4-8"),
-        )
+        planner_model = self._planner_model_for(task)
         max_turns = plan_cfg.get("max_turns", 10)
 
         # Proportionality: the fast path plans on the UTILITY tier. Consistent
@@ -18970,7 +18982,6 @@ class Orchestrator:
         # the verdict on the result still belongs to the reviewer tier. A wrong
         # answer in this tier degrades a hint, never a verdict.
         if _is_trivial(task):
-            planner_model = self._utility_model()
             max_turns = min(int(max_turns), _TRIVIAL_PLAN_TURNS)
             self.emit("planning",
                       f"trivial tier: {planner_model}, ≤{max_turns} turns "
@@ -19173,7 +19184,7 @@ class Orchestrator:
                 )
 
         try:
-            planner = ClaudeBackend(model=planner_model, readonly=True)
+            planner = self._planner_backend(planner_model)
             result = await planner.run(
                 prompt, cwd=repo.path, max_turns=max_turns, effort="medium",
                 on_event=self._sink_for(PLANNER_ROLE),
@@ -19252,6 +19263,32 @@ class Orchestrator:
             return await self._plan_unavailable(
                 task, f"planning failed: {str(exc)[:200]}")
 
+    def _planner_model_for(self, task: Task) -> str:
+        """The model every planning session of *task* runs on. An explicit
+        Settings choice (`llm.role_backends.planner`, §6d) wins outright —
+        trivial tier, MoA proposers and aggregator included. Without one:
+        the utility tier on the trivial fast path, else `planner_model`, else
+        `review_model` (the order this always read)."""
+        override = explicit_role_backend(self.config, PLANNER_ROLE)
+        if override:
+            return override["model"]
+        if _is_trivial(task):
+            return self._utility_model()
+        llm = self.config.get("llm", {})
+        return llm.get("planner_model", llm.get("review_model", "claude-opus-4-8"))
+
+    def _planner_backend(self, planner_model: str) -> CodingBackend:
+        """The readonly backend one planning session runs on: the planner, a
+        MoA proposer or the aggregator. Without an explicit
+        `llm.role_backends.planner` entry it is exactly the Claude session
+        these call sites always built; with one, `make_backend(role=
+        "planner")` builds the operator's choice (§6d), the same factory path
+        the reviewer's override takes."""
+        if explicit_role_backend(self.config, PLANNER_ROLE):
+            return make_backend(model=planner_model, config=self.config,
+                                role=PLANNER_ROLE, readonly=True)
+        return ClaudeBackend(model=planner_model, readonly=True)
+
     # MoA (Mixture-of-Agents) planning proposers: all three run on
     # planner_model (the fixed planner role) — planning always runs on the
     # planner's model, never the coder's, so cross-tier "diversity" doesn't
@@ -19299,7 +19336,7 @@ class Orchestrator:
             )
 
             async def _propose(lens_name: str, lens_instruction: str):
-                backend = ClaudeBackend(model=planner_model, readonly=True)
+                backend = self._planner_backend(planner_model)
                 result = await backend.run(
                     base_prompt + f"\n\nLENS ({lens_name}): {lens_instruction}\n",
                     cwd=repo.path, max_turns=max_turns, effort="medium",
@@ -19363,7 +19400,7 @@ class Orchestrator:
                 "numeric score.\n\n"
                 f"{draft_block}\n"
             )
-            aggregator = ClaudeBackend(model=planner_model, readonly=True)
+            aggregator = self._planner_backend(planner_model)
             agg_result = await aggregator.run(
                 aggregate_prompt, cwd=repo.path, max_turns=max_turns, effort="medium",
                 on_event=self._sink_for(AGGREGATOR_ROLE),

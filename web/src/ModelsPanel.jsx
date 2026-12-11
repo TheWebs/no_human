@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { fetchModels, saveModels, fetchCoderBackend, saveCoderBackend } from "./api.js";
-import { modelsPanelView, pendingBody, resetBody, applyError, reviewerBackendView } from "./modelsPanelView.js";
+import { modelsPanelView, pendingBody, resetBody, applyError, roleBackendView } from "./modelsPanelView.js";
 import {
   backendPanelView,
   submitBody as backendSubmitBody,
@@ -195,6 +195,95 @@ function CoderBackendRow() {
   );
 }
 
+// The per-role backend override (constraint §6d): reviewer and planner. One
+// component so both rows render the identical picker, disclosure and
+// masking. `view` is roleBackendView(...)'s derivation; `onPick` receives the
+// three-state value (null = default, {backend, model} = explicit choice).
+const ROLE_LABELS = { reviewer: "Reviewer", planner: "Planner" };
+
+function RoleBackendOverride({ role, view, backendOptions, onPick }) {
+  const label = ROLE_LABELS[role] || role;
+  return (
+    <div className="reviewer-backend-override">
+      <div className="ntm-hint" data-testid={`${role}-backend-disclosure`}>
+        {view.saved.isDefault ? (
+          <>{label} backend: default (<code>{view.defaultModel}</code>)</>
+        ) : (
+          <>
+            {label} backend: <code>{view.saved.backend}</code>{" "}
+            <code>{view.saved.model}</code> — overrides the default
+            {" "}{role} (<code>{view.defaultModel}</code>), chosen in Settings.
+          </>
+        )}
+      </div>
+      {view.unsaved && (
+        <div className="ntm-hint" data-testid={`${role}-backend-pending`}>
+          {view.selected.isDefault ? (
+            <>Pending: default — applies on Save.</>
+          ) : (
+            <>
+              Pending: <code>{view.selected.backend}</code>{" "}
+              <code>{view.selected.model}</code> — applies on Save.
+            </>
+          )}
+        </div>
+      )}
+      <label className="auth-label">
+        {label} backend override
+        <select
+          className="new-task-select"
+          aria-label={`${label} backend override`}
+          value={view.selected.isDefault ? "" : view.selected.backend}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val === "") { onPick(null); return; }
+            onPick({
+              backend: val,
+              model: view.selected.isDefault ? "" : view.selected.model,
+            });
+          }}
+        >
+          <option value="">default</option>
+          {/* `backendOptions` is the SAME backendPanelView(...).options
+              list CoderBackendRow renders above (backend_settings.py's
+              str(exc), which can interpolate the operator's configured
+              llm.local_base_url) — this select is a second render site
+              for that same data, so it needs the same ph-no-capture. */}
+          {backendOptions.map((o) => (
+            <option key={o.id} className="ph-no-capture" value={o.id} disabled={o.disabled} title={o.reason || undefined}>
+              {o.label}{o.disabled ? " (unavailable)" : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+      {backendOptions
+        .filter((o) => o.disabled && o.short)
+        .map((o) => (
+          <div key={o.id} className="ntm-hint ph-no-capture" title={o.reason}>
+            <span aria-hidden="true">ⓘ</span> {o.label}: {o.short}
+          </div>
+        ))}
+      {!view.selected.isDefault && (
+        <label className="auth-label">
+          {label} model
+          <input
+            type="text"
+            className="new-task-input"
+            aria-label={`${label} model`}
+            value={view.selected.model}
+            onChange={(e) => onPick({ backend: view.selected.backend, model: e.target.value })}
+          />
+        </label>
+      )}
+      {!view.selected.isDefault && !view.submittable && (
+        <div className="ntm-hint">
+          Pick an available backend and set a model id to enable Save.
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Settings → Models (model picker part 3 of 3). One row per role (coder,
 // reviewer, planner, supervisor, utility), fed entirely by GET /api/models —
 // every id, price class, default, disabled reason and pinned-role note comes
@@ -213,6 +302,9 @@ export default function ModelsPanel() {
   // choice. See pendingBody's doc comment in modelsPanelView.js for the exact
   // three-state contract.
   const [pendingRoleBackend, setPendingRoleBackend] = useState(undefined);
+  // The planner's own backend-override edit — same three-state contract as
+  // the reviewer's above, sent through pendingBody's per-role map.
+  const [pendingPlannerBackend, setPendingPlannerBackend] = useState(undefined);
   // The list of backends this install can construct at all (availability +
   // disabled reason) — the SAME GET /api/coder-backend payload CoderBackendRow
   // already fetches for the coder's own picker, reused here rather than a
@@ -262,6 +354,7 @@ export default function ModelsPanel() {
       setPayload(refreshed);
       setPending({});
       setPendingRoleBackend(undefined);
+      setPendingPlannerBackend(undefined);
     } catch (e) {
       const reverted = applyError(pending, e.message);
       setPending(reverted.pending);
@@ -270,13 +363,14 @@ export default function ModelsPanel() {
       // right alongside the five model dropdowns, same "truthful revert
       // everything" rule applyError already documents for those.
       setPendingRoleBackend(undefined);
+      setPendingPlannerBackend(undefined);
       setError(reverted.error);
     } finally {
       setSaving(false);
     }
   }
 
-  const dirty = pendingBody(payload, pending, pendingRoleBackend);
+  const dirty = pendingBody(payload, pending, pendingRoleBackend, { planner: pendingPlannerBackend });
   const hasChanges = Object.keys(dirty).length > 0;
   // Computed the same way Save's body is: a Reset that would send an empty
   // PUT (disk already sits at every default) is disabled rather than a
@@ -290,8 +384,12 @@ export default function ModelsPanel() {
   // data CoderBackendRow's Save gate already uses) so Save disables
   // client-side on the identical rule the PUT would refuse with — never a
   // second, divergent guess.
-  const reviewerView = reviewerBackendView(payload, pendingRoleBackend, backendOptions);
-  const reviewerSubmittable = !reviewerView || reviewerView.submittable;
+  const roleViews = {
+    reviewer: roleBackendView(payload, "reviewer", pendingRoleBackend, backendOptions),
+    planner: roleBackendView(payload, "planner", pendingPlannerBackend, backendOptions),
+  };
+  const roleSetters = { reviewer: setPendingRoleBackend, planner: setPendingPlannerBackend };
+  const roleBackendsSubmittable = Object.values(roleViews).every((v) => !v || v.submittable);
 
   return (
     <div className="memory-panel models-panel">
@@ -347,88 +445,13 @@ export default function ModelsPanel() {
                 </div>
               )}
               {row.costNote && <div className="ntm-hint">{row.costNote}</div>}
-              {row.role === "reviewer" && reviewerView && (
-                <div className="reviewer-backend-override">
-                  <div className="ntm-hint" data-testid="reviewer-backend-disclosure">
-                    {reviewerView.saved.isDefault ? (
-                      <>Reviewer backend: default (<code>{reviewerView.defaultModel}</code>)</>
-                    ) : (
-                      <>
-                        Reviewer backend: <code>{reviewerView.saved.backend}</code>{" "}
-                        <code>{reviewerView.saved.model}</code> — overrides the default
-                        reviewer (<code>{reviewerView.defaultModel}</code>), chosen in Settings.
-                      </>
-                    )}
-                  </div>
-                  {reviewerView.unsaved && (
-                    <div className="ntm-hint" data-testid="reviewer-backend-pending">
-                      {reviewerView.selected.isDefault ? (
-                        <>Pending: default — applies on Save.</>
-                      ) : (
-                        <>
-                          Pending: <code>{reviewerView.selected.backend}</code>{" "}
-                          <code>{reviewerView.selected.model}</code> — applies on Save.
-                        </>
-                      )}
-                    </div>
-                  )}
-                  <label className="auth-label">
-                    Reviewer backend override
-                    <select
-                      className="new-task-select"
-                      aria-label="Reviewer backend override"
-                      value={reviewerView.selected.isDefault ? "" : reviewerView.selected.backend}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setError(null);
-                        if (val === "") { setPendingRoleBackend(null); return; }
-                        setPendingRoleBackend({
-                          backend: val,
-                          model: reviewerView.selected.isDefault ? "" : reviewerView.selected.model,
-                        });
-                      }}
-                    >
-                      <option value="">default</option>
-                      {/* `backendOptions` is the SAME backendPanelView(...).options
-                          list CoderBackendRow renders above (backend_settings.py's
-                          str(exc), which can interpolate the operator's configured
-                          llm.local_base_url) — this select is a second render site
-                          for that same data, so it needs the same ph-no-capture. */}
-                      {backendOptions.map((o) => (
-                        <option key={o.id} className="ph-no-capture" value={o.id} disabled={o.disabled} title={o.reason || undefined}>
-                          {o.label}{o.disabled ? " (unavailable)" : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {backendOptions
-                    .filter((o) => o.disabled && o.short)
-                    .map((o) => (
-                      <div key={o.id} className="ntm-hint ph-no-capture" title={o.reason}>
-                        <span aria-hidden="true">ⓘ</span> {o.label}: {o.short}
-                      </div>
-                    ))}
-                  {!reviewerView.selected.isDefault && (
-                    <label className="auth-label">
-                      Reviewer model
-                      <input
-                        type="text"
-                        className="new-task-input"
-                        aria-label="Reviewer model"
-                        value={reviewerView.selected.model}
-                        onChange={(e) => {
-                          setError(null);
-                          setPendingRoleBackend({ backend: reviewerView.selected.backend, model: e.target.value });
-                        }}
-                      />
-                    </label>
-                  )}
-                  {!reviewerView.selected.isDefault && !reviewerView.submittable && (
-                    <div className="ntm-hint">
-                      Pick an available backend and set a model id to enable Save.
-                    </div>
-                  )}
-                </div>
+              {roleViews[row.role] && (
+                <RoleBackendOverride
+                  role={row.role}
+                  view={roleViews[row.role]}
+                  backendOptions={backendOptions}
+                  onPick={(value) => { setError(null); roleSetters[row.role](value); }}
+                />
               )}
             </div>
           );
@@ -440,7 +463,7 @@ export default function ModelsPanel() {
           type="button"
           className="btn btn-approve"
           data-testid="models-save"
-          disabled={!hasChanges || saving || !reviewerSubmittable}
+          disabled={!hasChanges || saving || !roleBackendsSubmittable}
           onClick={() => commit(dirty)}
         >
           {saving ? "Saving…" : "Save"}

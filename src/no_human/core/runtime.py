@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..agent.backend import make_backend
+from ..agent.backend import explicit_role_backend, make_backend
 from ..context import ContextGatherer, build_default_sources
 from ..notify import build_notifier
 from .db import Store
@@ -109,6 +109,14 @@ def build_orchestrator(config, store: Store, *, event_sink: Any = None,
     from ..learning import LearningQueue
     from ..review.reviewer import AdversarialReviewer
     reviewer = AdversarialReviewer.from_config(config.data, backend=review_backend)
+    # The planner's backend is built per planning call, so an explicit
+    # `llm.role_backends.planner` that cannot run (missing key or model) is
+    # refused HERE, at startup, the way the reviewer's is above — never found
+    # only when a plan silently degrades to "planning failed".
+    if explicit_role_backend(config.data, "planner"):
+        make_backend(model=config.data.get("llm", {}).get("planner_model")
+                     or "claude-opus-4-8", config=config.data,
+                     role="planner", readonly=True)
     # Memory lifecycle C: the per-success templated skill proposal is gated
     # behind this flag (default off — config.data merges unknown keys, so an
     # older config.yaml without it reads the DEFAULT_CONFIG default via

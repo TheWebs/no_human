@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { modelsPanelView, pendingBody, resetBody, applyError, reviewerBackendView } from "./modelsPanelView.js";
+import { modelsPanelView, pendingBody, resetBody, applyError, reviewerBackendView, roleBackendView } from "./modelsPanelView.js";
 
 // One fixture payload shared by every test below — the shape GET /api/models
 // actually returns (see core/model_settings.py::models_payload). Nothing in
@@ -578,22 +578,23 @@ test("reviewerBackendView.submittable is always true when selected is on default
 
 // --- 6d part 3: ModelsPanel.jsx source pins (wiring, not behaviour) --- //
 
-test("ModelsPanel.jsx imports and calls reviewerBackendView, server-derived options only", () => {
+test("ModelsPanel.jsx imports and calls roleBackendView for reviewer and planner, server-derived options only", () => {
   const src = readFileSync(new URL("./ModelsPanel.jsx", import.meta.url), "utf8");
-  assert.match(src, /import\s*\{[^}]*reviewerBackendView[^}]*\}\s*from\s*["']\.\/modelsPanelView\.js["']/,
-    "must import reviewerBackendView from modelsPanelView.js");
-  assert.match(src, /reviewerBackendView\(/, "must call reviewerBackendView");
+  assert.match(src, /import\s*\{[^}]*roleBackendView[^}]*\}\s*from\s*["']\.\/modelsPanelView\.js["']/,
+    "must import roleBackendView from modelsPanelView.js");
+  assert.match(src, /roleBackendView\(payload, "reviewer",/, "must derive the reviewer picker");
+  assert.match(src, /roleBackendView\(payload, "planner",/, "must derive the planner picker");
   assert.match(src, /backendOptions\.map\(/, "the option list must be rendered from backendOptions");
   assert.match(src, /<option value="">/, "a clear-to-default option must be present");
   assert.match(src, /data-testid="models-save"/, "the panel's Save button needs an unambiguous selector");
-  assert.match(src, /data-testid="reviewer-backend-pending"/, "the unsaved-pick line needs its own hook");
+  assert.match(src, /data-testid=\{`\$\{role\}-backend-pending`\}/, "the unsaved-pick line needs its own per-role hook");
 });
 
 test("the reviewer backend override option shows '(unavailable)', not the raw reason paragraph", () => {
   const src = readFileSync(new URL("./ModelsPanel.jsx", import.meta.url), "utf8");
-  const start = src.indexOf("Reviewer backend override");
-  const end = src.indexOf("Reviewer model");
-  assert.ok(start >= 0 && end > start, "must find the reviewer-backend-override select block");
+  const start = src.indexOf("{label} backend override");
+  const end = src.indexOf("{label} model");
+  assert.ok(start >= 0 && end > start, "must find the role-backend-override select block");
   const block = src.slice(start, end);
   assert.ok(!block.includes("${o.reason}"), "the raw multi-sentence reason must not be interpolated into the option text");
   assert.match(block, /\{o\.label\}\{o\.disabled \? " \(unavailable\)" : ""\}/);
@@ -609,7 +610,7 @@ test("the reviewer backend override option shows '(unavailable)', not the raw re
 
 test("ModelsPanel.jsx's Save button still goes through pendingBody, not a second hand-rolled body", () => {
   const src = readFileSync(new URL("./ModelsPanel.jsx", import.meta.url), "utf8");
-  assert.match(src, /const dirty = pendingBody\(payload, pending, pendingRoleBackend\)/);
+  assert.match(src, /const dirty = pendingBody\(payload, pending, pendingRoleBackend, \{ planner: pendingPlannerBackend \}\)/);
   assert.match(src, /commit\(dirty\)/, "Save must submit the pendingBody-derived body");
 });
 
@@ -633,4 +634,57 @@ test("ModelsPanel disables Reset when there is nothing to reset", () => {
     "the Reset button's disabled expression must reference the computed reset body");
   assert.match(src, /onClick=\{\(\) => commit\(resetDirty\)\}/,
     "Reset must submit the same body its disabled state was computed from");
+});
+
+
+// --- planner backend override (operator fork: planner on OpenCode Go) --- //
+
+function plannerPayload() {
+  const p = payload();
+  const planner = p.roles.find((r) => r.role === "planner");
+  planner.backend = { backend: "claude", model: planner.default, is_default: true };
+  return p;
+}
+
+test("pendingBody sends a planner backend choice in role_backends", () => {
+  const p = plannerPayload();
+  assert.deepEqual(
+    pendingBody(p, {}, undefined, { planner: { backend: "opencode_go", model: "glm-5.3" } }),
+    { role_backends: { planner: { backend: "opencode_go", model: "glm-5.3" } } },
+  );
+});
+
+test("pendingBody merges reviewer and planner edits into one role_backends", () => {
+  const p = plannerPayload();
+  p.roles.find((r) => r.role === "reviewer").backend = { backend: "claude", model: "claude-opus-4-8", is_default: true };
+  const body = pendingBody(p, {}, { backend: "opencode_go", model: "kimi-k3.1-pro" },
+    { planner: { backend: "opencode_go", model: "glm-5.3" } });
+  assert.deepEqual(body.role_backends, {
+    reviewer: { backend: "opencode_go", model: "kimi-k3.1-pro" },
+    planner: { backend: "opencode_go", model: "glm-5.3" },
+  });
+});
+
+test("pendingBody sends nothing for a planner choice identical to the saved one", () => {
+  const p = plannerPayload();
+  p.roles.find((r) => r.role === "planner").backend = { backend: "opencode_go", model: "glm-5.3", is_default: false };
+  assert.deepEqual(pendingBody(p, {}, undefined, { planner: { backend: "opencode_go", model: "glm-5.3" } }), {});
+  assert.deepEqual(pendingBody(p, {}, undefined, { planner: null }), { role_backends: { planner: null } });
+});
+
+test("resetBody clears an explicit planner backend", () => {
+  const p = plannerPayload();
+  p.roles.find((r) => r.role === "planner").backend = { backend: "opencode_go", model: "glm-5.3", is_default: false };
+  assert.deepEqual(resetBody(p).role_backends, { planner: null });
+});
+
+test("roleBackendView derives the planner picker like the reviewer's", () => {
+  const p = plannerPayload();
+  const options = [{ id: "opencode_go", disabled: false }];
+  const view = roleBackendView(p, "planner", { backend: "opencode_go", model: "glm-5.3" }, options);
+  assert.equal(view.saved.isDefault, true);
+  assert.equal(view.selected.backend, "opencode_go");
+  assert.equal(view.unsaved, true);
+  assert.equal(view.submittable, true);
+  assert.equal(roleBackendView(p, "supervisor", undefined, options), null);
 });

@@ -23,6 +23,13 @@ All notable changes to no_human. The format follows
   so they stop pushing hand-written files over the 60K-char diff cap, and the
   coverage guard never requires the reviewer to open them. Empty by default:
   byte-identical review diffs. See `docs/configuration.md`.
+- **Planner on any backend (`llm.role_backends.planner`).** The planner joins
+  the reviewer as a role an explicit Settings choice can move off Claude —
+  every planning session, MoA proposers and aggregator included. Settings →
+  Models gets a "Planner backend override"; the task digest shows a
+  "Planner backend" fact; a choice that cannot run refuses at startup. Role
+  overrides now judge availability with the entry's own model rather than the
+  coder's backend model key. See `docs/BACKENDS.md`.
 - **`review.diff_cap_chars`.** The size of the gate reviewer's diff, 60000
   chars by default as before. Raise it for a reviewer with a large context
   window, so a big task is shown whole instead of cut into files the

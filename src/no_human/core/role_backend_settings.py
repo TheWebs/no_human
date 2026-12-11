@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as _config
-from ..agent.backend import SUPPORTED_BACKENDS
+from ..agent.backend import _MODEL_KEY_BY_BACKEND, SUPPORTED_BACKENDS, _with_llm_override
 from ..blockers.taxonomy import human_event
 from .backend_settings import describe_backend
 from .model_catalog import _is_claude_id, options_for
@@ -54,17 +54,19 @@ __all__ = [
 
 #: The roles that may appear as a key in ``llm.role_backends`` — the whitelist
 #: this module (and ``config._reject_invalid_role_backends``, kept in sync)
-#: enforces. §6d wires the reviewer only; planner/supervisor/utility/intake
-#: are future entries through this same role-generic seam, added here as a
-#: deliberate edit, never smuggled in by a stray config value.
-ROLE_BACKEND_ROLES = ("reviewer",)
+#: enforces. §6d wired the reviewer; the planner joined it (every planning
+#: session: single, trivial tier, MoA proposers and aggregator — see
+#: `core.orchestrator.Orchestrator._planner_backend`). Supervisor/utility/
+#: intake are future entries through this same role-generic seam, added here
+#: as a deliberate edit, never smuggled in by a stray config value.
+ROLE_BACKEND_ROLES = ("reviewer", "planner")
 
 #: The default backend/model a role falls back to with no explicit
 #: ``role_backends`` entry — always Claude, per ``CLAUDE_PINNED_ROLES``'s
 #: DEFAULT pin. Keyed by the SAME ``llm.<role>_model`` config key the
 #: existing per-agent picker reads, so this never re-derives a second
 #: opinion of "what does the reviewer run today".
-_DEFAULT_MODEL_KEY_BY_ROLE = {"reviewer": "review_model"}
+_DEFAULT_MODEL_KEY_BY_ROLE = {"reviewer": "review_model", "planner": "planner_model"}
 
 
 class RoleBackendError(ValueError):
@@ -112,7 +114,10 @@ def effective_role_backend(cfg_data: dict[str, Any] | None, role: str) -> dict[s
         }
 
     default_key = _DEFAULT_MODEL_KEY_BY_ROLE.get(role, "review_model")
-    default_model = llm.get(default_key) or "claude-opus-4-8"
+    # The planner's default falls back exactly as the orchestrator reads it:
+    # planner_model, then review_model, then the reviewer tier's id.
+    default_model = (llm.get(default_key) or llm.get("review_model")
+                     or "claude-opus-4-8")
     return {"backend": "claude", "model": default_model, "is_default": True}
 
 
@@ -193,7 +198,14 @@ def validate_role_backend_entries(
                     f"must be one of {sorted(offered)!r}"
                 )
 
-        availability = describe_backend(backend, on_disk_cfg)
+        # The role's model rides in its own entry, so availability is judged
+        # with THAT model in the backend's model key — the same substitution
+        # `make_backend` makes when it builds the role — not against the
+        # coder's global key (unset when the coder runs elsewhere).
+        override_key = _MODEL_KEY_BY_BACKEND.get(backend)
+        probe_cfg = (_with_llm_override(on_disk_cfg, override_key, model)
+                     if override_key else on_disk_cfg)
+        availability = describe_backend(backend, probe_cfg)
         if not availability["available"]:
             raise RoleBackendError(availability["reason"])
 
